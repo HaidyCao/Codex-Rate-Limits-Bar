@@ -98,22 +98,32 @@ final class PricingHealthTests: XCTestCase {
     func testReviewBoundariesNeverExpirePricesOrRemoveHistoricalModels() throws {
         let snapshot = PricingCatalog.builtin
         let fingerprint = snapshot.metadata.fingerprint
-        for (timestamp, retirementDue, promotionDue) in [
-            ("2026-10-13T23:59:59Z", false, false),
-            ("2026-10-14T00:00:00Z", true, false),
-            ("2026-11-20T23:59:59Z", true, false),
-            ("2026-11-21T00:00:00Z", true, true),
-            ("2027-01-01T00:00:00Z", true, true)
+        for (timestamp, retirementDue, solPromotionDue, gpt62PromotionDue) in [
+            ("2026-10-13T23:59:59Z", false, false, false),
+            ("2026-10-14T00:00:00Z", true, false, false),
+            ("2026-11-20T23:59:59Z", true, false, false),
+            ("2026-11-21T00:00:00Z", true, true, false),
+            ("2027-02-28T23:59:59Z", true, true, false),
+            ("2027-03-01T00:00:00Z", true, true, true)
         ] {
             let report = PricingHealth.report(snapshot, now: date(timestamp))
             XCTAssertEqual(report.checkedOn, String(timestamp.prefix(10)))
-            XCTAssertEqual(report.builtinPolicyReviews.map(\.reviewDue), [retirementDue, promotionDue])
-            XCTAssertEqual(report.builtinPolicyReviews.first?.announcedProductChangeOn, "2026-10-14")
-            for review in report.builtinPolicyReviews {
+            XCTAssertEqual(report.builtinPolicyReviews.map(\.id), [
+                "gpt-5.5-product-retirement",
+                "gpt-5.6-sol-promotion",
+                "gpt-6.2-ultrafast-promotion"
+            ])
+            XCTAssertEqual(report.builtinPolicyReviews.map(\.reviewDue), [retirementDue, solPromotionDue, gpt62PromotionDue])
+            XCTAssertEqual(report.builtinPolicyReviews[0].announcedProductChangeOn, "2026-10-14")
+            for review in report.builtinPolicyReviews.prefix(2) {
                 XCTAssertEqual(review.verifiedAt, "2026-10-06")
                 XCTAssertNil(review.priceEffectiveOn)
                 XCTAssertNil(review.priceExpiresOn)
             }
+            let gpt62Review = report.builtinPolicyReviews[2]
+            XCTAssertEqual(gpt62Review.verifiedAt, "2026-11-19")
+            XCTAssertNil(gpt62Review.priceEffectiveOn)
+            XCTAssertEqual(gpt62Review.priceExpiresOn, "2027-03-01")
             XCTAssertEqual(report.active.fingerprint, fingerprint)
             XCTAssertTrue(report.api.missingModels.isEmpty)
             XCTAssertTrue(report.api.rateDifferences.isEmpty)

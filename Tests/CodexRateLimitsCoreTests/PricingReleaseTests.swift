@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import CodexRateLimitsCore
 
@@ -8,6 +9,7 @@ final class PricingReleaseTests: XCTestCase {
         // 100K input tokens, all written once: older models pay ordinary input,
         // while the separately reviewed newer rows retain their write premium.
         let examples: [(String, Double)] = [
+            ("gpt-6.2-astra", 1.0), ("gpt-6.2-sol", 0.25),
             ("gpt-6-astra", 1.25), ("gpt-6.1-sol", 0.25), ("gpt-6-sol", 0.25),
             ("gpt-6-luna", 0.0125), ("gpt-5.6-sol", 0.5), ("gpt-5.6-terra", 0.25),
             ("gpt-5.6-luna", 0.025), ("gpt-5.6-cyber", 1.5625),
@@ -77,6 +79,8 @@ final class PricingReleaseTests: XCTestCase {
 
     func testStandardReleaseExamplesCoverEveryRetainedModel() throws {
         let examples: [(String, Double, Double?)] = [
+            ("gpt-6.2-astra", 0.392, 9.8),
+            ("gpt-6.2-sol", 0.098, 2.45),
             ("gpt-6-astra", 0.53, 13.25),
             ("gpt-6.1-sol", 0.098, 2.45),
             ("gpt-6-sol", 0.106, 2.65),
@@ -118,6 +122,7 @@ final class PricingReleaseTests: XCTestCase {
 
     func testPurchasedCreditModesUseIndependentAmountsAndExplicitCoverage() throws {
         let examples: [(String, Double)] = [
+            ("gpt-6.2-astra", 19.6), ("gpt-6.2-sol", 4.9),
             ("gpt-6-astra", 26.5), ("gpt-6.1-sol", 4.9), ("gpt-6-sol", 5.3),
             ("gpt-6-luna", 0.265), ("gpt-5.6-sol", 10.6), ("gpt-5.6-terra", 5.8),
             ("gpt-5.6-luna", 0.58), ("gpt-5.5", 14.5), ("gpt-5.4", 7.25)
@@ -134,9 +139,64 @@ final class PricingReleaseTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(CodexCreditEstimator.estimate(usage: usage, model: "gpt-6-astra",
                 requestInputTokens: 100_000, serviceTier: "ultrafast")), 79.5, accuracy: 1e-12)
             for (model, rate) in PricingCatalog.builtin.document.credits.models {
-                let modes = model == "gpt-6-astra" ? ["standard", "default", "fast", "priority", "ultrafast"]
+                let ultrafast = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol"].contains(model)
+                let modes = ultrafast ? ["standard", "default", "fast", "priority", "ultrafast"]
                     : examples.contains { $0.0 == model } ? ["standard", "default", "fast", "priority"] : ["standard", "default"]
                 XCTAssertEqual(Set(rate.serviceTiers?.keys.map { $0 } ?? []), Set(modes), model)
+            }
+        }
+    }
+
+    func testGPT62APIContextBoundaryAndPurchasedCreditCoverage() throws {
+        for (input, astra, sol) in [(Int64(272_000), 1.808, 0.452), (272_001, 3.516016, 0.879004)] {
+            let writes = TokenUsage(inputTokens: input, cachedInputTokens: 80_000,
+                cacheWriteInputTokens: 20_000, outputTokens: 5_000, totalTokens: input + 5_000)
+            for (model, expected) in [("gpt-6.2-astra", astra), ("gpt-6.2-sol", sol)] {
+                XCTAssertEqual(try XCTUnwrap(TokenCostEstimator.estimateUSD(usage: writes, model: model,
+                    requestInputTokens: input)), expected, accuracy: 1e-12, model)
+                XCTAssertNil(CodexCreditEstimator.estimate(usage: writes, model: model,
+                    requestInputTokens: input, serviceTier: "standard"))
+                XCTAssertEqual(CodexCreditEstimator.unpricedReason(usage: writes, model: model,
+                    requestInputTokens: input, serviceTier: "standard"), "unverifiedCacheWrite")
+            }
+        }
+        let noWrites = TokenUsage(inputTokens: 300_000, cachedInputTokens: 80_000,
+            outputTokens: 5_000, totalTokens: 305_000)
+        for (model, expected) in [("gpt-6.2-astra", 49.8), ("gpt-6.2-sol", 12.45)] {
+            XCTAssertEqual(try XCTUnwrap(CodexCreditEstimator.estimate(usage: noWrites, model: model,
+                requestInputTokens: 300_000, serviceTier: "standard")), expected, accuracy: 1e-12, model)
+        }
+        for card in [PricingCatalog.builtin.document.api, PricingCatalog.builtin.document.credits] {
+            XCTAssertEqual(card.canonical(" GPT-6.2-ASTRA "), "gpt-6.2-astra")
+            XCTAssertEqual(card.canonical("GPT-6.2-SOL"), "gpt-6.2-sol")
+            for unlisted in ["gpt-6.2", "gpt-6.2-astra-2026-11-18", "gpt-6.2-sol-latest"] {
+                XCTAssertNil(card.canonical(unlisted), unlisted)
+            }
+        }
+    }
+
+    func testGPT62UltrafastPromotionEndsAtPacificMidnight() throws {
+        let document = PricingCatalog.builtin.document
+        let cutoff = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-03-01T08:00:00Z"))
+        func snapshot(at time: Date) -> PricingSnapshot {
+            PricingCatalog.snapshot(document, source: "builtin", path: nil, error: nil, now: time)
+        }
+        let promotional = snapshot(at: cutoff.addingTimeInterval(-1))
+        let regular = snapshot(at: cutoff)
+        XCTAssertEqual(promotional.apiSignatures, regular.apiSignatures)
+        XCTAssertNotEqual(promotional.metadata.fingerprint, regular.metadata.fingerprint)
+        XCTAssertEqual(Set(regular.creditSignatures.keys.filter {
+            promotional.creditSignatures[$0] != regular.creditSignatures[$0]
+        }), ["gpt-6.2-astra", "gpt-6.2-sol"])
+
+        let usage = TokenUsage(inputTokens: 100_000, cachedInputTokens: 80_000,
+            outputTokens: 5_000, totalTokens: 105_000)
+        for (pricing, astra, sol) in [(promotional, 29.4, 7.35), (regular, 58.8, 14.7)] {
+            try PricingCatalog.$current.withValue(pricing) {
+                for (model, expected) in [("gpt-6.2-astra", astra), ("gpt-6.2-sol", sol)] {
+                    XCTAssertEqual(try XCTUnwrap(CodexCreditEstimator.estimate(usage: usage, model: model,
+                        requestInputTokens: 100_000, serviceTier: "ultrafast")), expected, accuracy: 1e-12, model)
+                }
             }
         }
     }

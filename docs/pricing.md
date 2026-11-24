@@ -5,6 +5,47 @@ configured rates**. Changing a rate can therefore change the amount shown for
 earlier usage. Official balances and quota percentages still come from Codex;
 the app never recalculates or deducts them from local token counts.
 
+## GPT-6.2 Astra and Sol (2026-11-19)
+
+API and credits cards `2026-11-19.1` cover the two exact launch IDs
+`gpt-6.2-astra` and `gpt-6.2-sol`. Earlier model prices and coverage carry
+forward without a new review. Unconfirmed aliases and dated snapshots remain
+unpriced. See the [launch announcement](https://openai.com/index/introducing-gpt-6-2-astra-sol/).
+
+Standard API rates per million tokens come from the [API pricing table](https://developers.openai.com/api/docs/pricing)
+and the [Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)
+and [Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) model pages.
+
+| Model and request input | Input | Cached input | Cache writes (30 min) | Output |
+| --- | ---: | ---: | ---: | ---: |
+| Astra ≤272,000 | $8 | $0.40 | $10 | $40 |
+| Astra >272,000 | $16 | $0.80 | $20 | $60 |
+| Sol ≤272,000 | $2 | $0.10 | $2.50 | $10 |
+| Sol >272,000 | $4 | $0.20 | $5 | $15 |
+
+The tier applies to the whole request. Local token counters do not identify
+cache retention, so reported writes use the 30-minute equivalent. Batch,
+Fast, Ultrafast, background, regional and tool charges are outside the Standard
+API column.
+
+The [Work/Codex pricing page](https://learn.chatgpt.com/docs/pricing) and
+[credit rate card](https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing)
+list Standard purchased-credit rates of **200 / 10 / 1,000** for Astra and
+**50 / 2.5 / 250** for Sol (input / cached input / output per million). This card
+uses flat context rates for their equivalent, following the published Enterprise
+Codex rule for ChatGPT sign-in. Positive reported writes still produce
+`unverifiedCacheWrite` because their mapping to billable input is unverified.
+Fast (including the recorded `priority` spelling) uses 2×. Purchased-credit
+Ultrafast uses 3× through February 28, 2027 and 6× starting March 1, 2027
+(Pacific time, `2027-03-01T08:00:00Z`).
+
+Each scan pins the currently effective multiplier. The first scan at or after
+the cutoff revalues retained GPT-6.2 logs at the regular rate. Model signatures
+identify which logs need replay, preserving official samples and
+quota baselines. Export preserves the promotion and the regular multiplier.
+For rollback, pair an older binary with its compatible card. The v4 cache
+continues to use the existing replay path.
+
 ## Auto-review billing review (2026-10-07)
 
 The [official credit-based rate card](https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing),
@@ -375,10 +416,13 @@ It distinguishes these dates:
 The October 14 GPT-5.5 notice records product retirement, with no API price
 expiry. November 21 is a suggested review of GPT-5.6 Sol's minimum promotional
 duration, with neither a price expiry nor a replacement rate. Passing either
-date changes only diagnostics. Rates, fingerprints, model entries, current-rate
-valuation and cached statistics remain unchanged. These notices are compiled
-into the app and require a reviewed release to update; custom `verifiedAt` dates
-do not suppress or reschedule them.
+date changes only diagnostics; rates, fingerprints, model entries, current-rate
+valuation and cached statistics remain unchanged. The March 1, 2027 GPT-6.2
+Ultrafast notice records the published `priceExpiresOn: "2027-03-01"` matching
+`pricing.json`'s `serviceTierPromotions` cutoff (`2027-03-01T08:00:00Z`), while
+`PricingHealth` itself stays read-only and never modifies a card. These notices
+are compiled into the app and require a reviewed release to update; custom
+`verifiedAt` dates do not suppress or reschedule them.
 
 ## Release maintenance checklist
 
@@ -454,6 +498,8 @@ explicit F name retained by this card. A dash is unpriced, not zero.
 
 | Exact models | API USD sample | Standard credits sample | Credit modes | Evidence/review |
 | --- | ---: | ---: | --- | --- |
+| `gpt-6.2-astra` | 0.392 | 9.8 | S/F/U | API/model + credit/speed sources, reviewed 2026-11-19 |
+| `gpt-6.2-sol` | 0.098 | 2.45 | S/F/U | Same, reviewed 2026-11-19 |
 | `gpt-6-astra` | 0.53 | 13.25 | S/F/U | API/model + credit/speed sources, reviewed 2026-10-06 |
 | `gpt-6.1-sol` | 0.098 | 2.45 | S/F | Same, reviewed 2026-10-06; no inferred dated snapshots |
 | `gpt-6-sol` | 0.106 | 2.65 | S/F | Model + credit/speed sources, reviewed 2026-10-06 |
@@ -475,7 +521,7 @@ Sources: [API pricing](https://developers.openai.com/api/docs/pricing),
 [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol),
 [credit table](https://learn.chatgpt.com/docs/pricing) and
 [speed/retirement policy](https://learn.chatgpt.com/docs/agent-configuration/speed).
-The complete card contains 21 API models, 13 credit models and four aliases per
+The complete card contains 23 API models, 15 credit models and four aliases per
 card. Historical-base rows are carried from commit `7c79417`, card
 `2026-09-23.1`; the 2026-10-06 date is not a new independent verification of all
 their base prices. The GPT-5.5/5.4 write correction and independent write examples
@@ -501,6 +547,7 @@ Other pricing/accounting tests cover writes, unknown modes and context boundarie
 | TODO-21 diagnostics | Read-only comparisons, date reminders, release examples | No card, schema or calculation-signature change. |
 | API `2026-10-06.2` / TODO-24 | GPT-5.5/5.4 writes use ordinary input rates | Replay affected retained logs in either direction; missing logs stay stale. Credits card unchanged. |
 | API `2026-10-07.1` / TODO-25 | Cyber long-context tier follows its model page; general table still blank | Replay Cyber/Daybreak Red logs in either direction; preserve official observations and custom caps. Credits unchanged. |
+| API/credits `2026-11-19.1` / TODO-30 | GPT-6.2 Astra/Sol and published credit Ultrafast cutoff | Replay GPT-6.2 logs. Older binaries require a compatible custom card. |
 
 Preserve the previous app and custom card together. Do not delete caches to force
 a rollback: per-model signatures replay available history in either direction.
@@ -580,6 +627,12 @@ keys map exact mode names to positive multipliers. Missing mode uses `standard`
 and is labeled as an assumption. An unlisted mode remains unpriced. A manual
 mode such as `"private-mode": 3` can be added explicitly to a credits model.
 Multipliers must be finite, positive and at most 1,000.
+
+Optional `serviceTierPromotions` entries override a configured non-Standard
+credit mode with a `multiplier` and an exclusive UTC `endsAt` timestamp
+(`YYYY-MM-DDTHH:MM:SSZ`). At that instant the multiplier in `serviceTiers` takes
+effect. This is a current-rate rule at scan time, independent of the event
+timestamp and advisory review dates. Older binaries reject this optional field.
 
 For example, add this entry under `api.models` in your exported document:
 

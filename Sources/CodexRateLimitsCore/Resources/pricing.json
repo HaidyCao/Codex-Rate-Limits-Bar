@@ -1,10 +1,12 @@
 {
   "schemaVersion": 1,
   "api": {
-    "version": "2026-10-07.1",
-    "verifiedAt": "2026-10-07",
+    "version": "2026-11-19.1",
+    "verifiedAt": "2026-11-19",
     "sources": [
       "https://developers.openai.com/api/docs/pricing",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
       "https://developers.openai.com/api/docs/models/gpt-6-astra",
       "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
       "https://developers.openai.com/api/docs/models/gpt-6-sol",
@@ -19,13 +21,37 @@
       "USD per 1M tokens; Standard API equivalents at current rates, including historical logs.",
       "Fast, Ultrafast, Batch, Flex, regional and tool fees are excluded.",
       "Retained models before GPT-5.6 use the ordinary input rate for reported cache writes; GPT-5.6 and later entries use their explicitly configured write premium. Input categories are charged once, not additively.",
-      "GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol and Luna use 2x input/cache and 1.5x output above 272K request input tokens.",
+      "GPT-6.2 Astra and Sol, GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol and Luna use 2x input/cache and 1.5x output above 272K request input tokens. GPT-6.2 reported cache writes use the 30-minute retention rate.",
       "Cyber uses the model page's explicit 2x input/cache and 1.5x output tier above 272K request input; the general pricing table still leaves its long-context cells blank. This estimate follows the model-specific rule.",
       "The deprecated gpt-daybreak-red-latest alias retains its explicit Cyber mapping for historical local estimates.",
       "Dated snapshots use their explicit base or alias target, never arbitrary name prefixes.",
-      "GPT-6.1 Sol uses its exact published model ID; unconfirmed aliases and dated snapshots remain unpriced."
+      "GPT-6.2 Astra and Sol and GPT-6.1 Sol use their exact published model IDs; unconfirmed aliases and dated snapshots remain unpriced."
     ],
     "models": {
+      "gpt-6.2-astra": {
+        "input": 8.0,
+        "cachedInput": 0.4,
+        "cacheWriteInput": 10.0,
+        "output": 40.0,
+        "datedSnapshots": false,
+        "contextTier": {
+          "threshold": 272000,
+          "inputMultiplier": 2,
+          "outputMultiplier": 1.5
+        }
+      },
+      "gpt-6.2-sol": {
+        "input": 2.0,
+        "cachedInput": 0.1,
+        "cacheWriteInput": 2.5,
+        "output": 10.0,
+        "datedSnapshots": false,
+        "contextTier": {
+          "threshold": 272000,
+          "inputMultiplier": 2,
+          "outputMultiplier": 1.5
+        }
+      },
       "gpt-5.6-cyber": {
         "input": 12.5,
         "cachedInput": 1.25,
@@ -232,22 +258,59 @@
     }
   },
   "credits": {
-    "version": "2026-10-06.3",
-    "verifiedAt": "2026-10-06",
+    "version": "2026-11-19.1",
+    "verifiedAt": "2026-11-19",
     "sources": [
       "https://learn.chatgpt.com/docs/pricing",
-      "https://learn.chatgpt.com/docs/agent-configuration/speed"
+      "https://learn.chatgpt.com/docs/agent-configuration/speed",
+      "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing"
     ],
     "conditions": [
       "Purchased-credit equivalents per 1M tokens at current rates, not actual deductions or included quota.",
       "Reported positive cache-write tokens leave the affected credits unpriced until their Codex input billing treatment is verified; missing write counters retain the zero-reported-write estimate.",
-      "Long-context credit rules are unverified for GPT-6, GPT-6.1, GPT-5.6, GPT-5.5 and GPT-5.4: requests above 272K are outside this estimate's coverage. This guard is not an official credit threshold or exemption.",
-      "Purchased credits use 2x Standard for supported Fast modes and 6x for GPT-6 Astra Ultrafast; included-limit multipliers of 2.5x and 8x do not apply.",
-      "The legacy priority mode name maps to Fast for explicitly configured models. GPT-6.1 Sol Ultrafast remains unpriced.",
+      "GPT-6.2 uses flat context rates for its credit equivalent, following the published ChatGPT-sign-in Enterprise Codex rule. Existing model coverage guards remain as configured; they are not official credit thresholds or exemptions.",
+      "Purchased credits use 2x Standard for configured Fast modes and 6x for GPT-6 Astra Ultrafast. GPT-6.2 Astra and Sol use 3x for purchased-credit Ultrafast through February 28, 2027 and 6x starting March 1, 2027 (Pacific time).",
+      "The legacy priority mode name maps to Fast for explicitly configured models. Included-limit multipliers are outside these estimates.",
       "GPT-5.6 Sol purchased-credit promotion is available at least through 2026-11-21; included limits are unchanged.",
       "Purchased-credit equivalents do not represent API-key, Enterprise USD or legacy Enterprise billing. Separate tool, image and voice charges are excluded. Usage absent from selected local logs, including cloud, other-device and Work activity, is outside coverage."
     ],
     "models": {
+      "gpt-6.2-astra": {
+        "input": 200.0,
+        "cachedInput": 10.0,
+        "cacheWriteInput": 0,
+        "output": 1000.0,
+        "datedSnapshots": false,
+        "serviceTiers": {
+          "standard": 1,
+          "default": 1,
+          "fast": 2,
+          "priority": 2,
+          "ultrafast": 6
+        },
+        "serviceTierPromotions": {
+          "ultrafast": { "multiplier": 3, "endsAt": "2027-03-01T08:00:00Z" }
+        },
+        "cacheWriteInputUnverified": true
+      },
+      "gpt-6.2-sol": {
+        "input": 50.0,
+        "cachedInput": 2.5,
+        "cacheWriteInput": 0,
+        "output": 250.0,
+        "datedSnapshots": false,
+        "serviceTiers": {
+          "standard": 1,
+          "default": 1,
+          "fast": 2,
+          "priority": 2,
+          "ultrafast": 6
+        },
+        "serviceTierPromotions": {
+          "ultrafast": { "multiplier": 3, "endsAt": "2027-03-01T08:00:00Z" }
+        },
+        "cacheWriteInputUnverified": true
+      },
       "gpt-6-astra": {
         "input": 250.0,
         "cachedInput": 25.0,

@@ -17,8 +17,8 @@ final class PricingCatalogTests: XCTestCase {
         XCTAssertEqual(value.document.schemaVersion, 1)
         XCTAssertEqual(value.metadata.basis, "current-rates")
         XCTAssertEqual(value.metadata.source, "builtin")
-        XCTAssertEqual(value.metadata.api.verifiedAt, "2026-10-07")
-        XCTAssertEqual(value.metadata.credits.verifiedAt, "2026-10-06")
+        XCTAssertEqual(value.metadata.api.verifiedAt, "2026-11-19")
+        XCTAssertEqual(value.metadata.credits.verifiedAt, "2026-11-19")
         XCTAssertTrue(value.metadata.credits.sources.contains { $0 == "https://learn.chatgpt.com/docs/pricing" })
         XCTAssertEqual(value.document.api.models["gpt-6-astra"]?.cacheWriteInput, 12.5)
         XCTAssertEqual(value.document.credits.models["gpt-6-astra"]?.cacheWriteInput, 0)
@@ -167,6 +167,28 @@ final class PricingCatalogTests: XCTestCase {
             XCTAssertThrowsError(try PricingCatalog.decode(Data(invalid.utf8)))
         }
         XCTAssertThrowsError(try PricingCatalog.decode(Data(repeating: 32, count: PricingCatalog.maximumBytes + 1)))
+    }
+
+    func testServiceTierPromotionsRequireAnExplicitPaidTierAndValidUTCExpiration() throws {
+        let model = "gpt-6.2-sol"
+        let end = "2027-03-01T08:00:00Z"
+        for (tier, multiplier, endsAt) in [("unknown-mode", 3.0, end), ("standard", 3, end), ("ultrafast", 0, end),
+            ("ultrafast", 3, "2027-02-30T08:00:00Z"), ("ultrafast", 3, "2027-03-01")] {
+            XCTAssertThrowsError(try snapshot {
+                $0.credits.models[model]?.serviceTierPromotions = [tier: .init(multiplier: multiplier, endsAt: endsAt)]
+            }, "\(tier), \(multiplier), \(endsAt)")
+        }
+        XCTAssertThrowsError(try snapshot {
+            $0.api.models[model]?.serviceTierPromotions = ["ultrafast": .init(multiplier: 3, endsAt: end)]
+        })
+        let text = String(decoding: try JSONEncoder().encode(PricingCatalog.builtin.document), as: UTF8.self)
+        XCTAssertThrowsError(try PricingCatalog.decode(Data(text.replacingOccurrences(of: "\"endsAt\":",
+            with: "\"unexpected\":true,\"endsAt\":").utf8)))
+        let fixedOverride = try snapshot {
+            $0.credits.models[model]?.serviceTierPromotions = nil
+            $0.credits.models[model]?.serviceTiers?["ultrafast"] = 4
+        }
+        XCTAssertEqual(fixedOverride.creditRate(model)?.serviceTiers?["ultrafast"], 4)
     }
 
     func testInvalidExplicitConfigFallsBackVisiblyAndRecoversOnNextLoad() throws {

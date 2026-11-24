@@ -152,16 +152,21 @@ uncached input, cached input, cache writes, and output, and apply the published
 long-context tier only when a request reports more than 272K input tokens.
 Prices come from the [OpenAI API pricing page](https://developers.openai.com/api/docs/pricing).
 
+[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
 [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra),
 [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), and
 [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) are supported,
-with dated snapshots only for explicitly enabled models. GPT-6.1 Sol resolves
-its exact published ID; unconfirmed dated snapshots and aliases stay unpriced.
-Standard API rates in card `2026-10-07.1`, per 1M tokens:
+with dated snapshots only for explicitly enabled models. GPT-6.2 Astra, GPT-6.2 Sol,
+and GPT-6.1 Sol resolve their exact published IDs; unconfirmed dated snapshots and
+aliases stay unpriced. GPT-6.2 reported cache writes use the 30-minute retention rate.
+Standard API rates in card `2026-11-19.1`, per 1M tokens:
 
 | Model | Input | Cached input | Cache writes | Output |
 | --- | --- | --- | --- | --- |
+| GPT-6.2 Astra | $8 | $0.40 | $10 | $40 |
+| GPT-6.2 Sol | $2 | $0.10 | $2.50 | $10 |
 | GPT-6.1 Sol | $2 | $0.10 | $2.50 | $10 |
 | GPT-6 Astra | $10 | $1 | $12.50 | $50 |
 | GPT-6 Sol | $2 | $0.20 | $2.50 | $10 |
@@ -248,19 +253,22 @@ alone do not qualify, and ordinary code reviews retain their applicable rates.
 See [eligibility, API scope, and cache compatibility](docs/pricing.md#auto-review-billing-review-2026-10-07).
 
 The [official credit rate card](https://learn.chatgpt.com/docs/pricing) is
-independent of API pricing. Per 1M input / cached input / output tokens, GPT-6.1 Sol
-uses 50 / 2.5 / 250 credits, GPT-6 Sol 50 / 5 / 250, and GPT-6 Luna
-2.5 / 0.25 / 12.5. The published table has no long-context multiplier for these
-models. Credits card `2026-10-06.3` leaves positive reported cache-write usage
-unpriced (`unverifiedCacheWrite`) because its input-billing treatment is unresolved.
-For GPT-6/6.1, GPT-5.6, GPT-5.5 and GPT-5.4, known requests above 272K also stay
-unpriced (`unsupportedContext`); this is an estimate coverage guard, not an
-official Codex threshold. Known API amounts and token totals remain available.
-See [accounting evidence and custom-card compatibility](docs/pricing.md#credit-accounting-coverage-todo-19).
+independent of API pricing. Per 1M input / cached input / output tokens, GPT-6.2 Astra
+uses 200 / 10 / 1,000 credits, GPT-6.2 Sol 50 / 2.5 / 250, GPT-6.1 Sol
+50 / 2.5 / 250, GPT-6 Sol 50 / 5 / 250, and GPT-6 Luna 2.5 / 0.25 / 12.5.
+GPT-6.2 uses flat context rates for its credit equivalent, following the published
+ChatGPT-sign-in Enterprise Codex rule. Credits card `2026-11-19.1` leaves positive
+reported cache-write usage unpriced (`unverifiedCacheWrite`) because its input-billing
+treatment is unresolved. For GPT-6/6.1, GPT-5.6, GPT-5.5 and GPT-5.4, known requests
+above 272K also stay unpriced (`unsupportedContext`); this is an estimate coverage
+guard, not an official Codex threshold. Known API amounts and token totals remain
+available. See [accounting evidence and custom-card compatibility](docs/pricing.md#credit-accounting-coverage-todo-19).
 
 [Fast mode](https://learn.chatgpt.com/docs/agent-configuration/speed) uses **2x**
-purchased credits for supported GPT-6.1, GPT-6, GPT-5.6, GPT-5.5 and GPT-5.4 entries;
-the legacy `priority` name maps to Fast. Astra `ultrafast` uses **6x**. GPT-6.1 Sol
+purchased credits for supported GPT-6.2, GPT-6.1, GPT-6, GPT-5.6, GPT-5.5 and GPT-5.4
+entries; the legacy `priority` name maps to Fast. GPT-6.2 Astra and Sol `ultrafast`
+use **3x** through February 28, 2027 and **6x** starting March 1, 2027 (Pacific time,
+`2027-03-01T08:00:00Z`), while GPT-6 Astra `ultrafast` uses **6x**. GPT-6.1 Sol
 Ultrafast remains unpriced. Included subscription limits use different multipliers
 (Fast 2.5x; Astra Ultrafast 8x), which are not applied to these credit equivalents.
 Mode changes
@@ -269,8 +277,9 @@ Missing mode or request-context records assume standard rates; missing mode toke
 counts are reported. Unrecognized modes stay unpriced. API equivalents continue
 to use Standard API rates regardless of Codex mode.
 
-The built-in API card was updated on 2026-10-07; the credits card remains dated
-2026-10-06. Historical usage is re-estimated at
+Both built-in API and credits cards were updated to `2026-11-19.1` on 2026-11-19
+for GPT-6.2 Astra and Sol; earlier model prices are carried forward. Historical
+usage is re-estimated at
 these rates, including current Daybreak aliases and GPT-5.6 Sol's purchased-credit
 promotion; it is not a historical billing ledger. Separate tool, image, voice
 and regional charges are excluded; API-key, Enterprise USD and legacy Enterprise

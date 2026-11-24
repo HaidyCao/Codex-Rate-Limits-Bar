@@ -227,6 +227,55 @@ final class ScannerEquivalenceTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(read(subject).todayCredits?.estimatedCredits), 166.75, accuracy: 1e-12)
     }
 
+    func testGPT62PricingUpgradeAndPromotionExpiryReplayCachedUsage() throws {
+        now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T04:00:00Z"))
+        let document = PricingCatalog.builtin.document
+        let cutoff = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-03-01T08:00:00Z"))
+        var previous = document
+        previous.api.models.removeValue(forKey: "gpt-6.2-astra")
+        previous.credits.models.removeValue(forKey: "gpt-6.2-astra")
+        let oldPricing = PricingCatalog.snapshot(previous, source: "builtin", path: nil, error: nil)
+        pricing = oldPricing
+        let subject = scanner("incremental")
+        let reference = scanner("reference")
+        _ = try read(subject)
+        _ = try read(reference)
+        now.addTimeInterval(60)
+        try write([meta("astra"), ["type": "turn_context", "payload": [
+            "model": "gpt-6.2-astra", "service_tier": "ultrafast"]], token(100_000, delta: 100_000)],
+            to: sessions.appendingPathComponent("astra.jsonl"))
+        try write([meta("sol"), model("gpt-6.1-sol"), token(100_000, delta: 100_000)],
+            to: sessions.appendingPathComponent("sol.jsonl"))
+        try assertEquivalent(subject, reference, total: 200_000, stage: "before update")
+        let before = try read(subject)
+        XCTAssertEqual(before.todayCost?.unpricedTokens, 100_000)
+        XCTAssertEqual(before.todayCredits?.unpricedTokens, 100_000)
+
+        func cachedHistory() throws -> WeeklyQuotaHistory? {
+            let data = try Data(contentsOf: root.appendingPathComponent("incremental.json"))
+            return try JSONDecoder().decode(LocalUsageCacheDocument.self, from: data).cache.weeklyCostObservation?.history
+        }
+        let originalSamples = try cachedHistory()?.samples
+        XCTAssertEqual(originalSamples?.count, 2)
+        for (stage, card, expected) in [
+            ("promotional", PricingCatalog.snapshot(document, source: "builtin", path: nil, error: nil,
+                now: cutoff.addingTimeInterval(-1)), 65.0),
+            ("regular", PricingCatalog.snapshot(document, source: "builtin", path: nil, error: nil,
+                now: cutoff), 125.0)
+        ] {
+            pricing = card
+            try assertEquivalent(subject, reference, total: 200_000, stage: stage)
+            let result = try read(subject)
+            XCTAssertEqual(try XCTUnwrap(result.todayCost?.estimatedCostUSD), 1.0, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.todayCredits?.estimatedCredits), expected, accuracy: 1e-12)
+            XCTAssertEqual(result.weeklyQuotaCost?.observationStartIso, before.weeklyQuotaCost?.observationStartIso)
+            XCTAssertEqual(try cachedHistory()?.samples, originalSamples)
+        }
+        pricing = oldPricing
+        try assertEquivalent(subject, reference, total: 200_000, stage: "roll back")
+        XCTAssertEqual(try read(subject).todayCredits?.unpricedTokens, 100_000)
+    }
+
     private func legacyCyberPricing() -> PricingSnapshot {
         var document = PricingCatalog.builtin.document
         document.api.version = "2026-10-06.2"

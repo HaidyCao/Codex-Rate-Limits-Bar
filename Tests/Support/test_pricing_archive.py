@@ -31,6 +31,16 @@ class PricingArchiveTests(unittest.TestCase):
     def validate(self):
         return validate_archive(self.archive, self.builtin)
 
+    def keepOnlySnapshot(self, entry):
+        for older in self.manifest["snapshots"]:
+            if older["id"] == entry["id"]:
+                continue
+            (self.archive / older["file"]).unlink()
+            for evidence in older.get("evidenceFiles", {}).values():
+                (self.archive / evidence["file"]).unlink()
+        self.manifest.update(current=entry["id"], snapshots=[entry])
+        self.builtin.write_bytes((self.archive / entry["file"]).read_bytes())
+
     def addContentSnapshot(self):
         """Prepare a new rate and its review in one uncommitted fixture tree."""
         entry = copy.deepcopy(self.manifest["snapshots"][-1])
@@ -82,7 +92,12 @@ class PricingArchiveTests(unittest.TestCase):
             self.validate()
 
     def testLegacySchemaCannotSilentlyLoseCommitProvenance(self):
-        self.manifest["snapshots"][0]["sourceCommit"] = None
+        entry = next(entry for entry in self.manifest["snapshots"] if entry["sourceCommit"] is not None)
+        self.keepOnlySnapshot(entry)
+        self.manifest["schemaVersion"] = 1
+        self.save()
+        self.validate()
+        entry["sourceCommit"] = None
         self.save()
         with self.assertRaisesRegex(ValueError, "Invalid commit"):
             self.validate()
@@ -135,9 +150,7 @@ class PricingArchiveTests(unittest.TestCase):
     def testCLIReportsContentIntegrityWithoutClaimingGitProvenance(self):
         entry = self.addContentSnapshot()
         # A source-only fixture has no .git, and needs no invented commit hash.
-        for older in self.manifest["snapshots"][:-1]:
-            (self.archive / older["file"]).unlink()
-        self.manifest["snapshots"] = [entry]
+        self.keepOnlySnapshot(entry)
         self.save()
         result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "Integration/verify_pricing_archive.py"),
                                  "--archive", str(self.archive), "--builtin", str(self.builtin)],

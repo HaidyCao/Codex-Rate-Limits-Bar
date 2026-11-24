@@ -80,8 +80,11 @@ def main():
         assert report["schemaVersion"] == 1
         assert report["configurationStatus"] == "valid" and report["active"]["source"] == "builtin"
         assert not report["api"]["rateDifferences"] and not report["credits"]["coverageReviewRecommended"]
-        assert len(report["builtinPolicyReviews"]) == 2
-        assert all("priceExpiresOn" not in r for r in report["builtinPolicyReviews"])
+        reviews = {r["id"]: r for r in report["builtinPolicyReviews"]}
+        assert len(reviews) == 3
+        assert "priceExpiresOn" not in reviews["gpt-5.5-product-retirement"]
+        assert "priceExpiresOn" not in reviews["gpt-5.6-sol-promotion"]
+        assert reviews["gpt-6.2-ultrafast-promotion"]["priceExpiresOn"] == "2027-03-01"
 
         legacy = copy.deepcopy(builtin)
         legacy["api"]["version"] = "2026-10-06.1"

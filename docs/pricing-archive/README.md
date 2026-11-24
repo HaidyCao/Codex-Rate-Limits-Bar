@@ -7,7 +7,7 @@ personal custom cards, or captured website bodies are stored here.
 
 ## Contents and evidence
 
-[manifest.json](manifest.json) lists five byte-for-byte snapshots from Git:
+[manifest.json](manifest.json) lists five byte-for-byte snapshots from Git and a reviewed content snapshot:
 
 | Source commit | API version | Credits version | Repository change |
 | --- | --- | --- | --- |
@@ -16,6 +16,7 @@ personal custom cards, or captured website bodies are stored here.
 | `f8c9368` | `2026-10-06.1` | `2026-10-06.3` | 6.1, speed rates, credit coverage and scope |
 | `3e98529` | `2026-10-06.2` | `2026-10-06.3` | Legacy API cache-write correction |
 | `d5248e6` | `2026-10-07.1` | `2026-10-06.3` | Cyber API context tier |
+| Content snapshot | `2026-11-19.1` | `2026-11-19.1` | GPT-6.2 Astra/Sol and purchased-credit Ultrafast cutoff |
 
 These are committed states, not evidence that each was publicly released.
 Intermediate October credits `.1` and `.2` were development steps with no
@@ -49,10 +50,9 @@ by the checks. They are live references, not frozen evidence of page contents.
 Summaries preserve the recorded findings and limitations, including the Cyber
 model-page/general-table disagreement. See the [policy review](../pricing.md).
 
-The existing manifest and five historical files remain in their original v1
-format. Adding the first content snapshot sets the manifest schema to 2; all
-existing entries retain their commits and unchanged bytes. Runtime price schema
-v1 is independent of this archive schema and does not change.
+The first content snapshot sets the manifest schema to 2. All five historical
+entries retain their commits and unchanged bytes. Runtime price schema v1 is
+independent of this archive schema.
 
 ## Offline verification
 

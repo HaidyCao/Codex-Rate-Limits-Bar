@@ -37,6 +37,10 @@ struct PricingRate: Codable, Sendable {
         var inputMultiplier: Double
         var outputMultiplier: Double
     }
+    struct ServiceTierPromotion: Codable, Sendable {
+        var multiplier: Double
+        var endsAt: String
+    }
     var input: Double
     var cachedInput: Double
     var cacheWriteInput: Double
@@ -48,6 +52,7 @@ struct PricingRate: Codable, Sendable {
     // Absent in original v1 cards: preserve their explicit cache-write rate.
     // Only credits may opt out when the published accounting is unresolved.
     var cacheWriteInputUnverified: Bool? = nil
+    var serviceTierPromotions: [String: ServiceTierPromotion]? = nil
 
     var needsContext: Bool { contextTier != nil || maximumInputTokens != nil }
 
@@ -97,9 +102,14 @@ struct PricingDocument: Codable, Sendable {
 
 struct PricingSnapshot: Sendable {
     let document: PricingDocument
+    let effectiveCreditRates: [String: PricingRate]
     let metadata: UsagePricingMetadata
     let apiSignatures: [String: String]
     let creditSignatures: [String: String]
+
+    func creditRate(_ model: String?) -> PricingRate? {
+        document.credits.canonical(model).flatMap { effectiveCreditRates[$0] }
+    }
 }
 
 enum PricingCatalog {
@@ -107,17 +117,20 @@ enum PricingCatalog {
     static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Codex Rate Limits Bar/pricing.json")
 
-    static let builtin: PricingSnapshot = {
+    private static let builtinDocument: PricingDocument = {
         do {
             let installed = Bundle.main.resourceURL.map { $0.appendingPathComponent("CodexRateLimitsBar_CodexRateLimitsCore.bundle") }
                 .flatMap { Bundle(url: $0)?.url(forResource: "pricing", withExtension: "json") }
             guard let url = installed ?? Bundle.module.url(forResource: "pricing", withExtension: "json") else {
                 throw RuntimeError("Bundled pricing.json is missing")
             }
-            let document = try decode(Data(contentsOf: url))
-            return snapshot(document, source: "builtin", path: nil, error: nil)
+            return try decode(Data(contentsOf: url))
         } catch { fatalError("Invalid bundled pricing: \(error)") }
     }()
+
+    static var builtin: PricingSnapshot {
+        snapshot(builtinDocument, source: "builtin", path: nil, error: nil)
+    }
 
     // Pin one immutable document throughout a scan, including replay and
     // aggregation. Parallel callers cannot change another scan's price rules.
@@ -133,7 +146,7 @@ enum PricingCatalog {
             let missing = (error as NSError).domain == NSCocoaErrorDomain
                 && [NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains((error as NSError).code)
             if explicit == nil && missing { return builtin }
-            return snapshot(builtin.document, source: "builtin", path: url.path,
+            return snapshot(builtinDocument, source: "builtin", path: url.path,
                             error: "Custom pricing rejected; using built-in rates. \(error.localizedDescription)")
         }
     }
@@ -145,12 +158,32 @@ enum PricingCatalog {
         return try decode(data)
     }
 
-    static func snapshot(_ document: PricingDocument, source: String, path: String?, error: String?) -> PricingSnapshot {
-        PricingSnapshot(document: document, metadata: UsagePricingMetadata(source: source, configurationPath: path,
-            configurationError: error, fingerprint: digest(document), basis: "current-rates",
+    static func snapshot(_ document: PricingDocument, source: String, path: String?, error: String?,
+                         now: Date = Date()) -> PricingSnapshot {
+        // Freeze effective rates for the whole scan. Keep the authored card for export and health checks.
+        let formatter = ISO8601DateFormatter()
+        var activePromotions: [String: [String: Double]] = [:]
+        let effectiveCreditRates = document.credits.models.mapValues { rate in
+            var effective = rate
+            for (tier, promotion) in rate.serviceTierPromotions ?? [:] {
+                if let end = formatter.date(from: promotion.endsAt), now < end {
+                    effective.serviceTiers?[tier] = promotion.multiplier
+                }
+            }
+            effective.serviceTierPromotions = nil
+            return effective
+        }
+        for (model, rate) in effectiveCreditRates where rate.serviceTiers != document.credits.models[model]?.serviceTiers {
+            activePromotions[model] = rate.serviceTiers
+        }
+        let documentFingerprint = digest(document)
+        let fingerprint = activePromotions.isEmpty ? documentFingerprint : digest([documentFingerprint, digest(activePromotions)])
+        return PricingSnapshot(document: document, effectiveCreditRates: effectiveCreditRates,
+            metadata: UsagePricingMetadata(source: source, configurationPath: path,
+            configurationError: error, fingerprint: fingerprint, basis: "current-rates",
             api: document.api.metadata, credits: document.credits.metadata),
             apiSignatures: Dictionary(uniqueKeysWithValues: document.api.models.map { ($0.key, $0.key + "/" + digest($0.value)) }),
-            creditSignatures: Dictionary(uniqueKeysWithValues: document.credits.models.map { ($0.key, $0.key + "/" + digest($0.value)) }))
+            creditSignatures: Dictionary(uniqueKeysWithValues: effectiveCreditRates.map { ($0.key, $0.key + "/" + digest($0.value)) }))
     }
 
     static func digest<T: Encodable>(_ value: T) -> String {
@@ -176,9 +209,14 @@ enum PricingCatalog {
             guard let models = card["models"] as? [String: Any] else { throw RuntimeError("\(kind).models must be an object") }
             for (model, value) in models {
                 let path = "\(kind).models.\(model)"
-                let rate = try fields(value, allowed: ["input", "cachedInput", "cacheWriteInput", "output", "datedSnapshots", "contextTier", "maximumInputTokens", "serviceTiers", "cacheWriteInputUnverified"], at: path)
+                let rate = try fields(value, allowed: ["input", "cachedInput", "cacheWriteInput", "output", "datedSnapshots", "contextTier", "maximumInputTokens", "serviceTiers", "cacheWriteInputUnverified", "serviceTierPromotions"], at: path)
                 if let tier = rate["contextTier"], !(tier is NSNull) {
                     _ = try fields(tier, allowed: ["threshold", "inputMultiplier", "outputMultiplier"], at: path + ".contextTier")
+                }
+                if let promotions = rate["serviceTierPromotions"] as? [String: Any] {
+                    for (tier, promotion) in promotions {
+                        _ = try fields(promotion, allowed: ["multiplier", "endsAt"], at: path + ".serviceTierPromotions." + tier)
+                    }
                 }
             }
         }
@@ -194,9 +232,10 @@ enum PricingCatalog {
                 !name.isEmpty && name.count <= 200 && name == name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     && !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
             }
-            let date = ISO8601DateFormatter().date(from: card.verifiedAt + "T00:00:00Z")
+            let formatter = ISO8601DateFormatter()
+            let date = formatter.date(from: card.verifiedAt + "T00:00:00Z")
             try require(card.verifiedAt.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil
-                && date.map { ISO8601DateFormatter().string(from: $0).hasPrefix(card.verifiedAt + "T") } == true, "verifiedAt must be a valid YYYY-MM-DD date")
+                && date.map { formatter.string(from: $0).hasPrefix(card.verifiedAt + "T") } == true, "verifiedAt must be a valid YYYY-MM-DD date")
             try require(!card.version.isEmpty && card.version.count <= 100 && !card.version.contains(where: { $0.isNewline }), "invalid version")
             try require(!card.sources.isEmpty && card.sources.allSatisfy { value in
                 let url = URL(string: value)
@@ -215,10 +254,18 @@ enum PricingCatalog {
                 if kind == "api" {
                     try require(rate.serviceTiers == nil, "API equivalents use Standard rates; serviceTiers belongs to credits")
                     try require(rate.cacheWriteInputUnverified == nil, "cacheWriteInputUnverified belongs to credits")
+                    try require(rate.serviceTierPromotions == nil, "serviceTierPromotions belongs to credits")
                 }
                 else {
                     try require(rate.serviceTiers?["standard"] == 1, "credits requires serviceTiers.standard = 1 for \(name)")
                     try require(rate.serviceTiers?.allSatisfy { validName($0.key) && $0.value.isFinite && $0.value > 0 && $0.value <= 1000 } == true, "invalid service tier for \(name)")
+                    for (tier, promotion) in rate.serviceTierPromotions ?? [:] {
+                        let end = formatter.date(from: promotion.endsAt)
+                        try require(tier != "standard" && tier != "default" && rate.serviceTiers?[tier] != nil
+                            && promotion.multiplier.isFinite && promotion.multiplier > 0 && promotion.multiplier <= 1000
+                            && end.map { formatter.string(from: $0) == promotion.endsAt } == true,
+                            "invalid service tier promotion for \(name)/\(tier); endsAt must be a UTC timestamp")
+                    }
                 }
             }
             for (alias, target) in card.aliases {

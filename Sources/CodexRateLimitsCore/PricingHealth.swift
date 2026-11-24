@@ -126,7 +126,16 @@ enum PricingHealth {
                     priceEffectiveOn: nil, priceExpiresOn: nil,
                     sources: ["https://developers.openai.com/api/docs/pricing", "https://learn.chatgpt.com/docs/pricing"],
                     guidance: "The promotion is available at least through 2026-11-21. Recheck official sources; no later price or expiry is established. Keep configured rates until explicitly updated.",
-                    reviewDue: day >= "2026-11-21")
+                    reviewDue: day >= "2026-11-21"),
+                PricingPolicyReview(id: "gpt-6.2-ultrafast-promotion", models: ["gpt-6.2-astra", "gpt-6.2-sol"],
+                    products: ["Purchased-credit equivalents"], verifiedAt: "2026-11-19",
+                    suggestedReviewOn: "2027-03-01", announcedProductChangeOn: nil,
+                    priceEffectiveOn: nil, priceExpiresOn: "2027-03-01",
+                    sources: ["https://learn.chatgpt.com/docs/pricing",
+                              "https://learn.chatgpt.com/docs/agent-configuration/speed",
+                              "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing"],
+                    guidance: "Purchased-credit Ultrafast uses 3x through 2027-02-28 and switches to 6x at 2027-03-01T08:00:00Z (Pacific time) via pricing.json. Recheck official sources around the cutoff to confirm whether the promotion changed or was extended.",
+                    reviewDue: day >= "2027-03-01")
             ])
     }
 }

@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "scope": "repository-configuration",
   "sourcePath": "Sources/CodexRateLimitsCore/Resources/pricing.json",
-  "current": "api-2026-10-07.1_credits-2026-10-06.3",
+  "current": "api-2026-11-19.1_credits-2026-11-19.1",
   "snapshots": [
     {
       "id": "api-2026-09-12.1_credits-2026-09-12.1",
@@ -226,6 +226,68 @@
             "https://learn.chatgpt.com/docs/agent-configuration/speed"
           ],
           "summary": "Unchanged credit card carried from f8c9368. Cyber API evidence does not establish a purchased-credit long-context multiplier or cache-write charge."
+        }
+      }
+    },
+    {
+      "id": "api-2026-11-19.1_credits-2026-11-19.1",
+      "file": "cards/api-2026-11-19.1_credits-2026-11-19.1.json",
+      "sha256": "8f46f815e0ddc3567b48ad9aa6c51b0c8356a89bcfb0ff3f47ea079ea9793033",
+      "sourceCommit": null,
+      "archivedOn": "2026-11-19",
+      "repositoryEvidence": [
+        "docs/pricing.md",
+        "TODO.md"
+      ],
+      "evidenceFiles": {
+        "docs/pricing.md": {
+          "file": "evidence/api-2026-11-19.1_credits-2026-11-19.1/docs__pricing.md.txt",
+          "sha256": "18c6888170c4d951b11f7cfa48fe3da2d096f9b1f2498373282ab5eea5b0591d"
+        },
+        "TODO.md": {
+          "file": "evidence/api-2026-11-19.1_credits-2026-11-19.1/TODO.md.txt",
+          "sha256": "e90bda16230bc9c5f9ef9630fa8eaf18b8ec53ea8367a0c92cb725792f379be2"
+        }
+      },
+      "api": {
+        "version": "2026-11-19.1",
+        "verifiedAt": "2026-11-19",
+        "effectiveFrom": null,
+        "effectiveTo": null,
+        "evidence": {
+          "kind": "recorded-review",
+          "reviewedOn": "2026-11-19",
+          "sources": [
+            "https://developers.openai.com/api/docs/pricing",
+            "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+            "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+            "https://developers.openai.com/api/docs/models/gpt-6-astra",
+            "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+            "https://developers.openai.com/api/docs/models/gpt-6-sol",
+            "https://developers.openai.com/api/docs/models/gpt-6-luna",
+            "https://developers.openai.com/api/docs/guides/prompt-caching",
+            "https://developers.openai.com/api/docs/models/gpt-5.5",
+            "https://developers.openai.com/api/docs/models/gpt-5.4",
+            "https://developers.openai.com/api/docs/models/gpt-5.6-cyber",
+            "https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest"
+          ],
+          "summary": "TODO-30 adds GPT-6.2 Astra and Sol Standard API rates, including 30-minute cache writes and the whole-request tier above 272K input. Earlier model prices are carried forward."
+        }
+      },
+      "credits": {
+        "version": "2026-11-19.1",
+        "verifiedAt": "2026-11-19",
+        "effectiveFrom": null,
+        "effectiveTo": null,
+        "evidence": {
+          "kind": "recorded-review",
+          "reviewedOn": "2026-11-19",
+          "sources": [
+            "https://learn.chatgpt.com/docs/pricing",
+            "https://learn.chatgpt.com/docs/agent-configuration/speed",
+            "https://help.openai.com/en/articles/11481834-chatgpt-rate-card-business-enterpriseedu-credit-based-pricing"
+          ],
+          "summary": "TODO-30 adds GPT-6.2 Astra and Sol Standard and Fast credits, with purchased-credit Ultrafast 3x until March 1, 2027 Pacific time and 6x thereafter. Flat context follows the ChatGPT-sign-in Enterprise Codex rule; positive reported writes remain unpriced. Earlier model rules are carried forward."
         }
       }
     }
