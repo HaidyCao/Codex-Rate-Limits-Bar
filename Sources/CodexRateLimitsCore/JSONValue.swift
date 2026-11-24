@@ -1,6 +1,6 @@
 import Foundation
 
-public enum JSONValue: Codable {
+public enum JSONValue: Codable, Equatable, Sendable {
     case string(String)
     case number(Double)
     case bool(Bool)
@@ -46,10 +46,8 @@ public enum JSONValue: Codable {
     static func from(_ value: Any?) -> JSONValue {
         guard let value, !(value is NSNull) else { return .null }
         if let value = value as? String { return .string(value) }
-        if let value = value as? Bool { return .bool(value) }
-        if let value = value as? Int { return .number(Double(value)) }
-        if let value = value as? Int64 { return .number(Double(value)) }
-        if let value = value as? Double { return .number(value) }
+        // Check NSNumber before Swift Bool because Foundation bridges numeric
+        // NSNumber values 0 and 1 to Bool via `as? Bool`.
         if let value = value as? NSNumber {
             if CFGetTypeID(value) == CFBooleanGetTypeID() {
                 return .bool(value.boolValue)

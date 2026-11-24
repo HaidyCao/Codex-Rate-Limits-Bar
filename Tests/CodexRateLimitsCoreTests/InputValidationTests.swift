@@ -108,6 +108,36 @@ final class InputValidationTests: XCTestCase {
         XCTAssertEqual(RefreshOutcome.official(unlimited)[.credits]?.phase, .success)
     }
 
+    func testJSONValuePreservesZeroAndOneNumbersSeparatelyFromBooleans() throws {
+        let rawJSON = Data(#"{"zero":0,"one":1,"zeroFloat":0.0,"oneFloat":1.0,"yes":true,"no":false,"list":[0,1,true,false,null,"1"]}"#.utf8)
+        let parsed = try JSONSerialization.jsonObject(with: rawJSON)
+        let converted = JSONValue.from(parsed)
+        let expected: JSONValue = .object([
+            "zero": .number(0),
+            "one": .number(1),
+            "zeroFloat": .number(0),
+            "oneFloat": .number(1),
+            "yes": .bool(true),
+            "no": .bool(false),
+            "list": .array([.number(0), .number(1), .bool(true), .bool(false), .null, .string("1")]),
+        ])
+        XCTAssertEqual(converted, expected)
+
+        // Native Swift values must keep the same distinction as Foundation NSNumber values.
+        XCTAssertEqual(JSONValue.from(0), .number(0))
+        XCTAssertEqual(JSONValue.from(1), .number(1))
+        XCTAssertEqual(JSONValue.from(Int64(0)), .number(0))
+        XCTAssertEqual(JSONValue.from(Int64(1)), .number(1))
+        XCTAssertEqual(JSONValue.from(0.0), .number(0))
+        XCTAssertEqual(JSONValue.from(1.0), .number(1))
+        XCTAssertEqual(JSONValue.from(true), .bool(true))
+        XCTAssertEqual(JSONValue.from(false), .bool(false))
+
+        let encoded = try JSONEncoder().encode(converted)
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: encoded)
+        XCTAssertEqual(decoded, expected)
+    }
+
     private func quota(_ window: [String: Any]) -> RateLimitPayload {
         OfficialResponseNormalizer.normalizeRateLimitResponse(["rateLimits": ["limitId": "codex", "primary": window]])
     }
