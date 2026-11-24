@@ -19,10 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let rateLimitsView = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 220))
     private let resetCreditsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let resetCreditsView = ResetCreditsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 86))
-    private let localUsageHeaderItem = NSMenuItem(title: "Local Today", action: nil, keyEquivalent: "")
-    private let localConsumptionItem = NSMenuItem(title: "消耗 --", action: nil, keyEquivalent: "")
-    private let localCacheHitItem = NSMenuItem(title: "命中 --", action: nil, keyEquivalent: "")
-    private let localUsageDetailItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let localUsagePanelItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let localUsagePanelView = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 420))
     private let errorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -83,16 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.delegate = self
         rateLimitsItem.isEnabled = false
         resetCreditsItem.isEnabled = false
-        localUsageHeaderItem.isEnabled = false
-        localConsumptionItem.isEnabled = false
-        localCacheHitItem.isEnabled = false
-        localUsageDetailItem.isEnabled = false
         localUsagePanelItem.isEnabled = false
         errorItem.isEnabled = false
-        localUsageHeaderItem.isHidden = true
-        localConsumptionItem.isHidden = true
-        localCacheHitItem.isHidden = true
-        localUsageDetailItem.isHidden = true
         rateLimitsItem.view = rateLimitsView
         resetCreditsItem.view = resetCreditsView
         localUsagePanelItem.view = localUsagePanelView
@@ -117,10 +105,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(resetCreditsItem)
         menu.addItem(.separator())
         menu.addItem(localUsagePanelItem)
-        menu.addItem(localUsageHeaderItem)
-        menu.addItem(localConsumptionItem)
-        menu.addItem(localCacheHitItem)
-        menu.addItem(localUsageDetailItem)
         menu.addItem(.separator())
         menu.addItem(errorItem)
         menu.addItem(preferencesItem)
@@ -148,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @objc private func showCodexHomes() {
         if let homesWindow, homesWindow.window?.isVisible == true {
             homesWindow.showWindow(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            activateApp()
             return
         }
         homesWindow = CodexHomesWindow(selection: homeSelection) { [weak self] selection in
@@ -159,7 +143,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             refreshController.selectHomes(selection)
         }
         homesWindow?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        activateApp()
+    }
+
+    private func activateApp() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     @objc private func rebuildLocalUsage() { refreshController.refreshLocal(reason: .rebuild) }
@@ -273,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if let error {
-                    self.setQuotaAlertsEnabled(false, error: Self.normalizedErrorText(error))
+                    self.setQuotaAlertsEnabled(false, error: UsageRefreshController.normalizedErrorText(error))
                 } else if granted {
                     self.setQuotaAlertsEnabled(true)
                 } else {
@@ -310,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let request = UNNotificationRequest(identifier: delivery.identifier, content: content, trigger: nil)
         notificationCenter.add(request) { error in
             Task { @MainActor in
-                completion(error.map(Self.normalizedErrorText))
+                completion(error.map(UsageRefreshController.normalizedErrorText))
             }
         }
     }
@@ -332,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         let consumption = state.localUsage?.display?.consumptionLabel ?? AppText.consumption(nil)
-        let cacheHit = state.localUsage?.display?.cacheHitLabel ?? AppText.cacheHit(formatPercent(state.localUsage?.cacheHitPercent))
+        let cacheHit = state.localUsage?.display?.cacheHitLabel ?? AppText.cacheHit(MenuDrawing.formatPercent(state.localUsage?.cacheHitPercent))
         let localAlpha: CGFloat = localOld ? 0.55 : 1
         let localKey = StatusBarImageKey(top: consumption, bottom: cacheHit, centerBottom: false, fontSize: 11, alpha: localAlpha)
         if localKey != lastLocalStatusKey {
@@ -408,24 +400,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         errorItem.isHidden = false
         if detailText != lastLoggedErrorDetails {
             lastLoggedErrorDetails = detailText
-            Self.appendLog("partial refresh failure: \(details.joined(separator: " | "))")
+            AppLog.appendAsync("partial refresh failure: \(details.joined(separator: " | "))")
         }
     }
 
     private static func errorToolTip(_ error: Error) -> String {
-        let detail = normalizedErrorText(error)
+        let detail = UsageRefreshController.normalizedErrorText(error)
         guard detail.count > 1200 else { return detail }
         let endIndex = detail.index(detail.startIndex, offsetBy: 1200)
         return "\(detail[..<endIndex])..."
-    }
-
-    private static func normalizedErrorText(_ error: Error) -> String {
-        let lines = error.localizedDescription
-            .replacingOccurrences(of: "\t", with: " ")
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return lines.joined(separator: "\n")
     }
 
     private func updateStatusImage(_ text: String, reset: String? = nil) {
@@ -433,34 +416,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A nil tint lets AppKit choose a contrasting foreground for the current menu bar appearance.
         button.contentTintColor = nil
         button.image = makeStatusImage(top: text, bottom: reset, centerBottom: reset != nil, fontSize: 10)
-    }
-
-    nonisolated private static func appendLog(_ message: String) {
-        let logURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library")
-            .appendingPathComponent("Logs")
-            .appendingPathComponent("Codex Rate Limits Bar.log")
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-        guard let data = "\(timestamp) \(message)\n".data(using: .utf8) else { return }
-
-        do {
-            try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: logURL.path) {
-                let handle = try FileHandle(forWritingTo: logURL)
-                try handle.seekToEnd()
-                try handle.write(contentsOf: data)
-                try handle.close()
-            } else {
-                try data.write(to: logURL, options: .atomic)
-            }
-        } catch {
-            // Logging must never break refresh.
-        }
-    }
-
-    private func formatPercent(_ percent: Double?) -> String {
-        guard let percent else { return "--" }
-        return String(format: "%.1f%%", percent)
     }
 
     private func splitStatusLine(_ text: String) -> (title: String, value: String) {
@@ -516,22 +471,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             : 0
         let contentWidth = max(columnContentWidth, centeredBottomWidth)
         let size = NSSize(width: max(58, contentWidth + horizontalPadding * 2), height: 28)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        defer { image.unlockFocus() }
-
         let originX = floor((size.width - columnContentWidth) / 2)
         let titleRect = NSRect(x: originX, y: 0, width: titleWidth, height: 12)
         let valueRect = NSRect(x: originX + titleWidth + gap, y: 0, width: valueWidth, height: 12)
-        for (index, line) in lines.enumerated() {
-            let y: CGFloat = lines.count == 1 ? 8.5 : (index == 0 ? 14.5 : 2.5)
-            if centerBottom && index == 1 {
-                let centeredRect = NSRect(x: 0, y: y, width: size.width, height: 12)
-                NSString(string: rawLines[index]).draw(in: centeredRect, withAttributes: centeredAttributes)
-            } else {
-                NSString(string: line.title).draw(in: titleRect.offsetBy(dx: 0, dy: y), withAttributes: titleAttributes)
-                NSString(string: line.value).draw(in: valueRect.offsetBy(dx: 0, dy: y), withAttributes: valueAttributes)
+
+        let image = NSImage(size: size, flipped: false) { _ in
+            for (index, line) in lines.enumerated() {
+                let y: CGFloat = lines.count == 1 ? 8.5 : (index == 0 ? 14.5 : 2.5)
+                if centerBottom && index == 1 {
+                    let centeredRect = NSRect(x: 0, y: y, width: size.width, height: 12)
+                    NSString(string: rawLines[index]).draw(in: centeredRect, withAttributes: centeredAttributes)
+                } else {
+                    NSString(string: line.title).draw(in: titleRect.offsetBy(dx: 0, dy: y), withAttributes: titleAttributes)
+                    NSString(string: line.value).draw(in: valueRect.offsetBy(dx: 0, dy: y), withAttributes: valueAttributes)
+                }
             }
+            return true
         }
         image.isTemplate = true
         return image

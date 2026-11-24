@@ -2,23 +2,55 @@ import Darwin
 import Foundation
 
 enum CodexMCPServer {
+    static let maximumLineBytes = 8 * 1_024 * 1_024
+
+    enum ReadLineResult {
+        case line(Data)
+        case oversized
+        case eof
+    }
+
     static func run() {
+        _ = Darwin.signal(SIGPIPE, SIG_IGN)
         let activity = MCPActivity()
         let timer = makeIdleTimer(activity: activity)
         timer?.resume()
         defer { timer?.cancel() }
 
-        while let line = readLine() {
-            activity.beginHandling()
-            defer { activity.endHandling() }
+        serve(inputFD: STDIN_FILENO, outputFD: STDOUT_FILENO, activity: activity)
+    }
 
-            guard let data = line.data(using: .utf8),
-                  let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  message.keys.contains("id")
-            else {
-                continue
+    static func serve(
+        inputFD: Int32,
+        outputFD: Int32,
+        maximumLineBytes: Int = maximumLineBytes,
+        activity: MCPActivity? = nil,
+        callTool: (String) throws -> String = defaultCallTool
+    ) {
+        var reader = BoundedLineReader(descriptor: inputFD, maximumLineBytes: maximumLineBytes)
+        while true {
+            let next = reader.readLine()
+            switch next {
+            case .eof:
+                return
+            case .oversized:
+                activity?.beginHandling()
+                defer { activity?.endHandling() }
+                let ok = writeJSONObject([
+                    "jsonrpc": "2.0",
+                    "id": NSNull(),
+                    "error": ["code": -32700, "message": "Request line exceeded \(maximumLineBytes) bytes"],
+                ], to: outputFD)
+                if !ok { return }
+            case .line(let lineData):
+                activity?.beginHandling()
+                defer { activity?.endHandling() }
+                guard !LocalUsageLog.isBlankLine(lineData) else { continue }
+                let keepGoing = processLine(lineData, callTool: callTool) { payload in
+                    writeJSONObject(payload, to: outputFD)
+                }
+                if !keepGoing { return }
             }
-            handle(message)
         }
     }
 
@@ -48,7 +80,7 @@ enum CodexMCPServer {
         return max(0, value)
     }
 
-    private final class MCPActivity: @unchecked Sendable {
+    final class MCPActivity: @unchecked Sendable {
         private let lock = NSLock()
         private var lastActivity = Date()
         private var activeRequests = 0
@@ -74,52 +106,145 @@ enum CodexMCPServer {
         }
     }
 
-    private static func handle(_ message: [String: Any]) {
+    private struct BoundedLineReader {
+        let descriptor: Int32
+        let maximumLineBytes: Int
+        private var pending = Data()
+        private var reachedEOF = false
+
+        init(descriptor: Int32, maximumLineBytes: Int) {
+            self.descriptor = descriptor
+            self.maximumLineBytes = maximumLineBytes
+        }
+
+        mutating func readLine() -> ReadLineResult {
+            var line = Data()
+            var oversized = false
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+
+            while true {
+                if let newline = pending.firstIndex(of: 0x0A) {
+                    let segment = pending[..<newline]
+                    let afterNewline = pending.index(after: newline)
+                    if !oversized {
+                        if line.count + segment.count > maximumLineBytes {
+                            oversized = true
+                            line.removeAll(keepingCapacity: false)
+                        } else {
+                            line.append(contentsOf: segment)
+                        }
+                    }
+                    pending.removeSubrange(..<afterNewline)
+                    if oversized { return .oversized }
+                    if line.last == 0x0D { line.removeLast() }
+                    return .line(line)
+                }
+
+                if !pending.isEmpty {
+                    if !oversized {
+                        if line.count + pending.count > maximumLineBytes {
+                            oversized = true
+                            line.removeAll(keepingCapacity: false)
+                        } else {
+                            line.append(pending)
+                        }
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                }
+
+                if reachedEOF {
+                    if oversized { return .oversized }
+                    if line.isEmpty { return .eof }
+                    if line.last == 0x0D { line.removeLast() }
+                    return .line(line)
+                }
+
+                let bytesRead = chunk.withUnsafeMutableBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return 0 }
+                    var result: Int
+                    repeat { result = Darwin.read(descriptor, base, raw.count) } while result < 0 && errno == EINTR
+                    return result
+                }
+                if bytesRead <= 0 {
+                    reachedEOF = true
+                    continue
+                }
+                pending.append(chunk, count: bytesRead)
+            }
+        }
+    }
+
+    static func processLine(
+        _ lineData: Data,
+        callTool: (String) throws -> String = defaultCallTool,
+        write: ([String: Any]) -> Bool
+    ) -> Bool {
+        guard String(data: lineData, encoding: .utf8) != nil,
+              let message = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any]
+        else {
+            return write(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
+        }
+        // JSON-RPC notifications omit "id" and expect no response.
+        guard message.keys.contains("id") else {
+            return true
+        }
+        return handle(message, callTool: callTool, write: write)
+    }
+
+    private static func defaultCallTool(_ name: String) throws -> String {
+        switch name {
+        case "get_codex_status":
+            return try prettyJSON(CodexBackend.readStatus())
+        case "get_codex_rate_limits":
+            return try prettyJSON(CodexBackend.readRateLimits())
+        case "get_codex_local_usage":
+            return try prettyJSON(CodexBackend.readLocalTokenUsage())
+        case "get_codex_account_usage":
+            return try prettyJSON(CodexBackend.readTokenUsage())
+        case "get_codex_reset_credits":
+            return try prettyJSON(CodexBackend.readResetCredits())
+        default:
+            throw UnknownToolError(name: name)
+        }
+    }
+
+    private struct UnknownToolError: Error {
+        let name: String
+    }
+
+    private static func handle(
+        _ message: [String: Any],
+        callTool: (String) throws -> String,
+        write: ([String: Any]) -> Bool
+    ) -> Bool {
         let id = message["id"] ?? NSNull()
         let method = stringValue(message["method"])
         if method == "initialize" {
-            respond(id: id, result: [
+            return write(["jsonrpc": "2.0", "id": id, "result": [
                 "protocolVersion": dictionaryValue(message["params"]).flatMap { stringValue($0["protocolVersion"]) } ?? "2024-11-05",
                 "capabilities": ["tools": [:]],
                 "serverInfo": ["name": "codex-usage-monitor", "version": "0.4.0"],
-            ])
-            return
+            ]])
         }
         if method == "tools/list" {
-            respond(id: id, result: ["tools": tools()])
-            return
+            return write(["jsonrpc": "2.0", "id": id, "result": ["tools": tools()]])
         }
         if method == "tools/call" {
             let params = dictionaryValue(message["params"]) ?? [:]
             let name = stringValue(params["name"]) ?? ""
             do {
-                let text: String
-                switch name {
-                case "get_codex_status":
-                    text = try prettyJSON(CodexBackend.readStatus())
-                case "get_codex_rate_limits":
-                    text = try prettyJSON(CodexBackend.readRateLimits())
-                case "get_codex_local_usage":
-                    text = try prettyJSON(CodexBackend.readLocalTokenUsage())
-                case "get_codex_account_usage":
-                    text = try prettyJSON(CodexBackend.readTokenUsage())
-                case "get_codex_reset_credits":
-                    text = try prettyJSON(CodexBackend.readResetCredits())
-                default:
-                    respondError(id: id, code: -32602, message: "Unknown tool: \(name)")
-                    return
-                }
-                respond(id: id, result: ["content": [["type": "text", "text": text]]])
+                let text = try callTool(name)
+                return write(["jsonrpc": "2.0", "id": id, "result": ["content": [["type": "text", "text": text]]]])
+            } catch let error as UnknownToolError {
+                return write(["jsonrpc": "2.0", "id": id, "error": ["code": -32602, "message": "Unknown tool: \(error.name)"]])
             } catch {
-                respondError(id: id, code: -32000, message: errorMessage(error))
+                return write(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": errorMessage(error)]])
             }
-            return
         }
         if method == "ping" {
-            respond(id: id, result: [:])
-            return
+            return write(["jsonrpc": "2.0", "id": id, "result": [:]])
         }
-        respondError(id: id, code: -32601, message: "Method not found: \(method ?? "")")
+        return write(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found: \(method ?? "")"]])
     }
 
     private static func emptyInputSchema() -> [String: Any] {
@@ -156,21 +281,27 @@ enum CodexMCPServer {
         ]
     }
 
-    private static func respond(id: Any, result: Any) {
-        writeJSONObject(["jsonrpc": "2.0", "id": id, "result": result])
-    }
-
-    private static func respondError(id: Any, code: Int, message: String) {
-        writeJSONObject(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
-    }
-
-    private static func writeJSONObject(_ object: [String: Any]) {
+    private static func writeJSONObject(_ object: [String: Any], to descriptor: Int32) -> Bool {
         guard JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(withJSONObject: object),
-              let text = String(data: data, encoding: .utf8)
+              let data = try? JSONSerialization.data(withJSONObject: object)
         else {
-            return
+            return true
         }
-        FileHandle.standardOutput.write(Data((text + "\n").utf8))
+        var framed = data
+        framed.append(0x0A)
+        return framed.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            var written = 0
+            while written < raw.count {
+                let result = Darwin.write(descriptor, base.advanced(by: written), raw.count - written)
+                if result < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if result == 0 { return false }
+                written += result
+            }
+            return true
+        }
     }
 }

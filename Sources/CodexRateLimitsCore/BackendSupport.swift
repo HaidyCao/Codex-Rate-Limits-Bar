@@ -65,24 +65,5 @@ func writeJSON<T: Encodable>(_ value: T) throws {
 }
 
 func appendSharedLog(_ message: String) {
-    let logURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library")
-        .appendingPathComponent("Logs")
-        .appendingPathComponent("Codex Rate Limits Bar.log")
-    let timestamp = SharedFormatters.iso8601String(from: Date())
-    guard let data = "\(timestamp) \(message)\n".data(using: .utf8) else { return }
-
-    do {
-        try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: logURL.path) {
-            let handle = try FileHandle(forWritingTo: logURL)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            try handle.close()
-        } else {
-            try data.write(to: logURL, options: .atomic)
-        }
-    } catch {
-        // Logging must never break refresh or CLI output.
-    }
+    AppLog.append(message)
 }

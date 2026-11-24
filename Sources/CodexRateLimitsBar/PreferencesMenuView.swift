@@ -63,33 +63,18 @@ final class PreferencesMenuView: NSView {
     }
 }
 
-class PreferencesCardView: NSVisualEffectView {
+class PreferencesCardView: PopoverCardView {
     private let autoLaunchCheckbox = NSButton(checkboxWithTitle: AppText.launchAtLogin, target: nil, action: nil)
     private let localUsageStatusItemCheckbox = NSButton(checkboxWithTitle: AppText.showLocalUsageStatusItem, target: nil, action: nil)
     private let quotaAlertsCheckbox = NSButton(checkboxWithTitle: AppText.enableQuotaAlerts, target: nil, action: nil)
     private let firstSeparator = NSBox()
     private let secondSeparator = NSBox()
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setup()
-    }
+    override var cardCornerRadius: CGFloat { 10 }
+    override var lightBorderAlpha: CGFloat { 0.1 }
 
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setup()
-    }
-
-    private func setup() {
-        wantsLayer = true
-        material = .popover
-        blendingMode = .withinWindow
-        state = .active
-        layer?.cornerRadius = 10
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        updateBorderColor()
+    override func setupCard() {
+        super.setupCard()
 
         for checkbox in [autoLaunchCheckbox, localUsageStatusItemCheckbox, quotaAlertsCheckbox] {
             checkbox.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -101,18 +86,6 @@ class PreferencesCardView: NSVisualEffectView {
             separator.boxType = .separator
             addSubview(separator)
         }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateBorderColor()
-    }
-
-    private func updateBorderColor() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.borderColor = isDark
-            ? NSColor(white: 1.0, alpha: 0.15).cgColor
-            : NSColor(white: 0.0, alpha: 0.1).cgColor
     }
 
     var isAutoLaunchChecked: Bool {

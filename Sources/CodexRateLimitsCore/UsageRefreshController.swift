@@ -327,7 +327,7 @@ public final class UsageRefreshController {
         if !pending.isEmpty { onCancelQuotaAlerts?(pending) }
     }
 
-    private static func normalizedErrorText(_ error: Error) -> String {
+    public static func normalizedErrorText(_ error: Error) -> String {
         error.localizedDescription.replacingOccurrences(of: "\t", with: " ")
             .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: "\n")

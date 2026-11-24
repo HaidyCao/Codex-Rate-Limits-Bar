@@ -37,6 +37,7 @@ final class CodexHomesView: NSView {
     private let scroll = NSScrollView()
     private let rows = CodexHomeRowsView()
     private var checkboxes: [NSButton] = []
+    private var detailLabels: [NSTextField] = []
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let rescan = NSButton(title: AppText.rescanFolders, target: nil, action: nil)
     private let add = NSButton(title: AppText.addCodexFolder, target: nil, action: nil)
@@ -94,6 +95,7 @@ final class CodexHomesView: NSView {
         accountPopup.toolTip = activePath
         rows.subviews.forEach { $0.removeFromSuperview() }
         checkboxes = []
+        detailLabels = []
         for (index, candidate) in candidates.enumerated() {
             let check = NSButton(checkboxWithTitle: candidate.displayPath(home: home), target: self, action: #selector(localChanged(_:)))
             check.tag = index
@@ -107,6 +109,7 @@ final class CodexHomesView: NSView {
             rows.addSubview(check)
             rows.addSubview(detail)
             checkboxes.append(check)
+            detailLabels.append(detail)
         }
         errorLabel.stringValue = candidates.first { $0.path == activePath }?.isAvailable == true ? "" : AppText.folderUnavailable
         errorLabel.toolTip = nil
@@ -166,8 +169,8 @@ final class CodexHomesView: NSView {
         for (index, check) in checkboxes.enumerated() {
             let y = CGFloat(index) * 56 + 8
             check.frame = NSRect(x: 12, y: y, width: rows.bounds.width - 24, height: 24)
-            if let detail = rows.subviews.compactMap({ $0 as? NSTextField }).first(where: { $0.tag == index }) {
-                detail.frame = NSRect(x: 32, y: y + 27, width: rows.bounds.width - 44, height: 17)
+            if detailLabels.indices.contains(index) {
+                detailLabels[index].frame = NSRect(x: 32, y: y + 27, width: rows.bounds.width - 44, height: 17)
             }
         }
         errorLabel.frame = NSRect(x: 24, y: bounds.height - 95, width: width, height: 25)

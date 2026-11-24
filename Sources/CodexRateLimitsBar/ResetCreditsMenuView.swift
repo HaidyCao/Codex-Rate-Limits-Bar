@@ -79,77 +79,22 @@ class ResetCreditsDrawingView: NSView {
     }
 
     private func drawText(_ text: String, in rect: NSRect, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = alignment
-        paragraph.lineBreakMode = .byTruncatingTail
-        NSString(string: text).draw(in: rect, withAttributes: [
-            .font: font,
-            .foregroundColor: color,
-            .paragraphStyle: paragraph,
-        ])
+        MenuDrawing.drawText(text, in: rect, font: font, color: color, alignment: alignment)
     }
 
     private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor) {
-        if let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
-            let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .bold)
-            let configured = image.withSymbolConfiguration(config) ?? image
-            let tinted = configured.tinted(with: color)
-            let imgSize = tinted.size
-            guard imgSize.width > 0, imgSize.height > 0 else { return }
-            let aspect = imgSize.width / imgSize.height
-            var targetWidth = rect.width
-            var targetHeight = rect.height
-            if aspect > 1.0 {
-                targetHeight = rect.width / aspect
-            } else {
-                targetWidth = rect.height * aspect
-            }
-            let targetX = rect.minX + (rect.width - targetWidth) / 2
-            let targetY = rect.minY + (rect.height - targetHeight) / 2
-            tinted.draw(in: NSRect(x: targetX, y: targetY, width: targetWidth, height: targetHeight))
-        }
+        MenuDrawing.drawSymbol(name, in: rect, color: color)
     }
 }
 
-class ResetCreditsCardView: NSVisualEffectView {
+class ResetCreditsCardView: PopoverCardView {
     private let drawingView = ResetCreditsDrawingView()
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setup()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setup()
-    }
-
-    private func setup() {
-        wantsLayer = true
-        material = .popover
-        blendingMode = .withinWindow
-        state = .active
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.borderWidth = 0.5
-        updateBorderColor()
-
+    override func setupCard() {
+        super.setupCard()
         drawingView.frame = bounds
         drawingView.autoresizingMask = [.width, .height]
         addSubview(drawingView)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateBorderColor()
-    }
-
-    private func updateBorderColor() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.borderColor = isDark
-            ? NSColor(white: 1.0, alpha: 0.15).cgColor
-            : NSColor(white: 0.0, alpha: 0.08).cgColor
     }
 
     func update(_ snapshot: ResetCreditsSnapshot?, freshness: DataFreshness) {
