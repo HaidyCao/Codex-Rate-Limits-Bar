@@ -11,17 +11,7 @@ public struct RateLimitWindow: Codable, Sendable {
         if let resetsAt {
             return Date(timeIntervalSince1970: TimeInterval(resetsAt))
         }
-        guard let resetsAtIso else { return nil }
-
-        let fractionalFormatter = ISO8601DateFormatter()
-        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractionalFormatter.date(from: resetsAtIso) {
-            return date
-        }
-
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: resetsAtIso)
+        return SharedFormatters.parseISO8601(resetsAtIso)
     }
 }
 

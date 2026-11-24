@@ -173,7 +173,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                 pricing.previousFingerprint = previous.fingerprint
                 pricing.previousAPIVersion = previous.api.version
                 pricing.previousCreditsVersion = previous.credits.version
-                pricing.changedAtIso = ISO8601DateFormatter().string(from: now)
+                pricing.changedAtIso = SharedFormatters.iso8601String(from: now)
             }
         }
         if cache.pricing != pricing { cache.pricing = pricing; cacheChanged = true }
@@ -297,12 +297,50 @@ final class LocalUsageScanner: @unchecked Sendable {
             let previousStates = Dictionary(uniqueKeysWithValues: paths.compactMap { path in cache.files[path].map { (path, $0) } })
             let previousFailures = stats.readFailureCount
             if replayCopies { copyLedger = UsageCopyLedger(trackWeekly: cache.weeklyCostObservation != nil) }
+            var identicalCopies: [IdenticalCopyKey: (state: LocalUsageFileState, coveredWeekly: Bool)] = [:]
+            var identicalSizes: Set<UInt64> = []
             for file in members {
+                let isWeekly = weeklyRoots.contains { file.url.path.hasPrefix($0 + "/") }
                 copyLedger?.path = file.url.path
-                copyLedger?.isWeeklySource = weeklyRoots.contains { file.url.path.hasPrefix($0 + "/") }
+                copyLedger?.isWeeklySource = isWeekly
                 let wasCopy = (cache.files[file.url.path]?.copyMembers?.count ?? 0) > 1
-                cacheChanged = scan(file, cache: &cache, historyStart: historyStart, now: now, stats: &stats,
-                                    force: rebuild || replayCopies || (wasCopy && !hasCopies)) || cacheChanged
+                let reusedIdentical: Bool
+                if replayCopies, identicalSizes.contains(file.size),
+                   let digest = verifiedDigest(for: file),
+                   let matched = identicalCopies[IdenticalCopyKey(size: file.size, digest: digest)],
+                   !(copyLedger?.trackWeekly == true && isWeekly && !matched.coveredWeekly) {
+                    var cloned = matched.state
+                    cloned.modifiedAt = file.modifiedAt
+                    cloned.fileStamp = file.stamp
+                    cloned.totals = TokenUsage()
+                    cloned.dailyCost = nil
+                    cloned.weeklyCost = nil
+                    cloned.weeklyTimeline = nil
+                    cloned.eventCount = 0
+                    cloned.duplicateEventCount = 0
+                    cloned.importedEventCount = 0
+                    cloned.regressionEventCount = 0
+                    cloned.lastEventAtIso = nil
+                    cache.files[file.url.path] = cloned
+                    stats.verificationBytes += file.size
+                    stats.filesRead += 1
+                    cacheChanged = true
+                    reusedIdentical = true
+                } else {
+                    reusedIdentical = false
+                }
+                if !reusedIdentical {
+                    let failuresBefore = stats.readFailureCount
+                    cacheChanged = scan(file, cache: &cache, historyStart: historyStart, now: now, stats: &stats,
+                                        force: rebuild || replayCopies || (wasCopy && !hasCopies)) || cacheChanged
+                    if replayCopies, stats.readFailureCount == failuresBefore,
+                       let scanned = cache.files[file.url.path], let digest = scanned.prefixDigest {
+                        let contentKey = IdenticalCopyKey(size: file.size, digest: digest)
+                        let alreadyCoveredWeekly = identicalCopies[contentKey]?.coveredWeekly == true
+                        identicalCopies[contentKey] = (scanned, alreadyCoveredWeekly || isWeekly)
+                        identicalSizes.insert(file.size)
+                    }
+                }
                 if hasCopies {
                     cache.files[file.url.path]?.copyMembers = paths
                     cache.files[file.url.path]?.copyDay = localDate
@@ -433,7 +471,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                 if !sameContent, file.size >= old.offset, let expected = old.prefixDigest,
                    let handle = try? FileHandle(forReadingFrom: file.url) {
                     defer { try? handle.close() }
-                    sameContent = (try? UsageFileIdentity.digest(UsageFileIdentity.prefixHasher(handle, count: old.offset))) == expected
+                    sameContent = (try? UsageFileIdentity.digest(UsageFileIdentity.prefixHasher(handle, count: old.offset, buffer: &readBuffer))) == expected
                 }
                 guard sameContent else { continue }
                 if cache.files[file.url.path] == nil {
@@ -536,7 +574,7 @@ final class LocalUsageScanner: @unchecked Sendable {
             }
             var hasher = SHA256()
             if !replay {
-                hasher = try UsageFileIdentity.prefixHasher(handle, count: state.offset)
+                hasher = try UsageFileIdentity.prefixHasher(handle, count: state.offset, buffer: &readBuffer)
                 stats.verificationBytes += state.offset
                 if UsageFileIdentity.digest(hasher) != state.prefixDigest { replay = true }
             }
@@ -570,7 +608,7 @@ final class LocalUsageScanner: @unchecked Sendable {
             if UsageFileStamp.read(file.url) != file.stamp {
                 guard let current = UsageFileStamp.read(file.url), current.identity == file.stamp.identity,
                       current.size >= file.size,
-                      UsageFileIdentity.digest(try UsageFileIdentity.prefixHasher(handle, count: file.size)) == UsageFileIdentity.digest(hasher)
+                      UsageFileIdentity.digest(try UsageFileIdentity.prefixHasher(handle, count: file.size, buffer: &readBuffer)) == UsageFileIdentity.digest(hasher)
                 else { throw RuntimeError("Session file changed during scanning; retrying on the next refresh") }
                 stats.verificationBytes += file.size
             }
@@ -694,6 +732,16 @@ final class LocalUsageScanner: @unchecked Sendable {
         return data.dropLast()
     }
 
+    private func verifiedDigest(for file: JsonlFileInfo) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: file.url) else { return nil }
+        defer { try? handle.close() }
+        guard let hasher = try? UsageFileIdentity.prefixHasher(handle, count: file.size, buffer: &readBuffer) else {
+            return nil
+        }
+        guard UsageFileStamp.read(file.url) == file.stamp else { return nil }
+        return UsageFileIdentity.digest(hasher)
+    }
+
     private func processLine(
         _ lineData: Data,
         state: inout LocalUsageFileState,
@@ -703,7 +751,6 @@ final class LocalUsageScanner: @unchecked Sendable {
         weeklyObservationStart: Date?,
         now: Date
     ) {
-        guard !LocalUsageLog.isBlankLine(lineData) else { return }
         let object: [String: Any]
         do {
             guard let value = try JSONSerialization.jsonObject(with: lineData) as? [String: Any],
@@ -797,10 +844,10 @@ final class LocalUsageScanner: @unchecked Sendable {
         let serviceTier = LocalUsageLog.serviceTierFromPayload(info)
             ?? LocalUsageLog.serviceTierFromPayload(payload) ?? state.currentServiceTier
         let billingClass = AutoReviewBillingPolicy.classify(model: model, context: state.sessionBillingContext, payload: payload)
-        let eventKey = copyLedger.map { _ in
-            UsageCopyLedger.eventKey(session: state.primarySessionId, activeSession: state.activeSessionId,
-                                     timestamp: timestamp, usage: currentTotalUsage, model: model, tier: serviceTier,
-                                     requestInput: requestInputTokens, imported: isImportedForkEvent)
+        let eventKey = copyLedger.map { ledger in
+            ledger.intern(UsageCopyLedger.eventKey(session: state.primarySessionId, activeSession: state.activeSessionId,
+                                                   timestamp: timestamp, usage: currentTotalUsage, model: model, tier: serviceTier,
+                                                   requestInput: requestInputTokens, imported: isImportedForkEvent))
         }
         let countToday = isToday && (eventKey.map { copyLedger!.claimDaily($0) } ?? true)
         let countWeekly = timestamp.map { time in
@@ -950,7 +997,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         let autoReviewUsage = todayCostAccumulator.autoReviewUsage()
 
         var snapshot = LocalUsageSnapshot(
-            fetchedAtIso: ISO8601DateFormatter().string(from: now),
+            fetchedAtIso: SharedFormatters.iso8601String(from: now),
             source: cache.source,
             timezone: cache.timeZone,
             localDate: cache.localDate,
@@ -1063,11 +1110,10 @@ final class LocalUsageScanner: @unchecked Sendable {
         let valuation = WeeklyQuotaEstimator.evaluate(history: observation.history ?? WeeklyQuotaHistory(), buckets: timeline,
             coverageStart: observation.timelineStartedAt ?? now, quotaSampleAt: quotaSampleAt,
             scanIncomplete: diagnostics.status.isIncomplete, now: now)
-        let formatter = ISO8601DateFormatter()
         return WeeklyQuotaCostEstimate(
-            windowStartIso: formatter.string(from: windowStart),
-            windowEndIso: formatter.string(from: windowEnd),
-            observationStartIso: formatter.string(from: observation.startedAt),
+            windowStartIso: SharedFormatters.iso8601String(from: windowStart),
+            windowEndIso: SharedFormatters.iso8601String(from: windowEnd),
+            observationStartIso: SharedFormatters.iso8601String(from: observation.startedAt),
             baselineUsedPercent: observation.baselineUsedPercent,
             usedPercent: usedPercent,
             usedDeltaPercent: usedDeltaPercent,
@@ -1094,6 +1140,11 @@ final class LocalUsageScanner: @unchecked Sendable {
     }
 }
 
+
+private struct IdenticalCopyKey: Hashable {
+    let size: UInt64
+    let digest: String
+}
 
 private struct LocalUsageScanStats {
     var filesScanned = 0

@@ -18,6 +18,6 @@ public struct UsageRefreshState: Sendable {
     public var matchingWeeklyQuotaCost: WeeklyQuotaCostEstimate? {
         guard let resetDate = weeklyWindow?.resetDate, let estimate = localUsage?.weeklyQuotaCost,
               let scope = accountContext?.scopeKey, estimate.accountScopeKey == scope else { return nil }
-        return estimate.windowEndIso == ISO8601DateFormatter().string(from: resetDate) ? estimate : nil
+        return estimate.windowEndIso == SharedFormatters.iso8601String(from: resetDate) ? estimate : nil
     }
 }

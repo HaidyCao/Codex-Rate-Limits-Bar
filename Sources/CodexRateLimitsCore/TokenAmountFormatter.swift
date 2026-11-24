@@ -104,23 +104,13 @@ public enum TokenAmountFormatter {
     }
 
     private static func formatNumber(_ value: Double, maximumFractionDigits: Int, locale: Locale) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = locale
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = maximumFractionDigits
-        formatter.numberStyle = .decimal
-        formatter.roundingMode = .halfUp
-        if let formatted = formatter.string(from: NSNumber(value: value)) {
+        if let formatted = SharedFormatters.decimalString(from: value, maximumFractionDigits: maximumFractionDigits, locale: locale) {
             return formatted
         }
         return String(format: "%.\(maximumFractionDigits)f", value)
     }
 
     private static func formatInteger(_ value: Int64) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 0
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        SharedFormatters.integerString(from: value) ?? "\(value)"
     }
 }

@@ -62,6 +62,9 @@ final class PricingCatalogTests: XCTestCase {
         XCTAssertNil(card.canonical("local-model-pro"))
         XCTAssertNil(card.canonical("gpt-5.6-terra-2026-09-01"))
         XCTAssertEqual(card.canonical("gpt-5.6-terra"), "gpt-5.6-terra")
+        XCTAssertNil(card.canonical("gpt-6-sol-2026-09-2a"))
+        XCTAssertNil(card.canonical("-2026-09-23"))
+        XCTAssertEqual(PricingCatalog.builtin.metadata.fingerprint, PricingCatalog.builtin.metadata.fingerprint)
     }
 
     func testCustomCyberContextCapRetainsKnownAmountsAndExactUnknownShare() throws {

@@ -35,7 +35,8 @@ struct WeeklyCostBucket: Codable, Sendable {
             exemptTokens = (exemptTokens ?? 0) + usage.totalTokens
             return
         }
-        if let value = TokenCostEstimator.estimateUSD(usage: usage, model: model, requestInputTokens: requestInput) {
+        let resolved = PricingCatalog.current.resolved(for: model)
+        if let value = resolved.estimateAPI(usage: usage, requestInputTokens: requestInput) {
             costUSD += value
         } else {
             unpricedTokens += usage.totalTokens
@@ -43,9 +44,9 @@ struct WeeklyCostBucket: Codable, Sendable {
                 incompleteBreakdownTokens = (incompleteBreakdownTokens ?? 0) + usage.totalTokens
             }
         }
-        if requestInput == nil, TokenCostEstimator.needsRequestContext(model) { assumedAPITokens += usage.totalTokens }
-        if tier == nil || (requestInput == nil && CodexCreditEstimator.needsRequestContext(model))
-            || CodexCreditEstimator.estimate(usage: usage, model: model, requestInputTokens: requestInput, serviceTier: tier) == nil {
+        if requestInput == nil, resolved.apiNeedsContext { assumedAPITokens += usage.totalTokens }
+        if tier == nil || (requestInput == nil && resolved.creditNeedsContext)
+            || resolved.estimateCredits(usage: usage, requestInputTokens: requestInput, serviceTier: tier) == nil {
             uncertainCreditTokens += usage.totalTokens
         }
     }
@@ -114,7 +115,6 @@ enum WeeklyQuotaEstimator {
 
     static func evaluate(history: WeeklyQuotaHistory, buckets: [Int: WeeklyCostBucket],
                          coverageStart: Date, quotaSampleAt: Date?, scanIncomplete: Bool, now: Date) -> WeeklyQuotaValuation {
-        let formatter = ISO8601DateFormatter()
         let samples = history.samples.filter {
             $0.timestamp >= max(coverageStart.addingTimeInterval(alignmentAllowance + bucketDuration), now.addingTimeInterval(-historyDuration))
                 && $0.timestamp <= now.addingTimeInterval(5)
@@ -131,8 +131,8 @@ enum WeeklyQuotaEstimator {
                 estimatedUSD: estimate, lowerUSD: lower, upperUSD: upper, sampleCount: samples.count,
                 effectiveIntervalCount: accepted.count, rejectedIntervalCount: rejected,
                 observationSpanSeconds: start.flatMap { s in end.map { max(0, $0.timeIntervalSince(s)) } } ?? 0,
-                effectiveUsedPercent: accepted.reduce(0) { $0 + $1.delta }, sampleStartIso: start.map(formatter.string),
-                sampleEndIso: end.map(formatter.string), lastQuotaSampleAtIso: history.samples.last.map { formatter.string(from: $0.timestamp) },
+                effectiveUsedPercent: accepted.reduce(0) { $0 + $1.delta }, sampleStartIso: start.map(SharedFormatters.iso8601String),
+                sampleEndIso: end.map(SharedFormatters.iso8601String), lastQuotaSampleAtIso: history.samples.last.map { SharedFormatters.iso8601String(from: $0.timestamp) },
                 creditAssumptionsPresent: pendingCreditAssumptions || accepted.contains { $0.creditAssumptions }, method: "local-api-intervals-v1")
         }
         if scanIncomplete { return result(.paused, "incompleteScan") }

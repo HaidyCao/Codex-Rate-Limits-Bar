@@ -81,13 +81,34 @@ struct PricingCard: Codable, Sendable {
     }
 
     func canonical(_ model: String?) -> String? {
-        guard let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
+        guard let raw = model else { return nil }
         if models[raw] != nil { return raw }
         if let target = aliases[raw] { return target }
-        guard let suffix = raw.range(of: #"-[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) else { return nil }
-        let base = String(raw[..<suffix.lowerBound])
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if normalized != raw {
+            if models[normalized] != nil { return normalized }
+            if let target = aliases[normalized] { return target }
+        }
+        guard let base = Self.stripDatedSnapshotSuffix(normalized) else { return nil }
         let target = aliases[base] ?? base
         return models[target]?.datedSnapshots == true ? target : nil
+    }
+
+    private static func stripDatedSnapshotSuffix(_ raw: String) -> String? {
+        let utf8 = raw.utf8
+        guard utf8.count > 11 else { return nil }
+        let start = utf8.index(utf8.endIndex, offsetBy: -11)
+        func byte(_ offset: Int) -> UInt8 { utf8[utf8.index(start, offsetBy: offset)] }
+        func isDigit(_ value: UInt8) -> Bool { value >= 0x30 && value <= 0x39 }
+        guard byte(0) == 0x2D,
+              isDigit(byte(1)), isDigit(byte(2)), isDigit(byte(3)), isDigit(byte(4)),
+              byte(5) == 0x2D,
+              isDigit(byte(6)), isDigit(byte(7)),
+              byte(8) == 0x2D,
+              isDigit(byte(9)), isDigit(byte(10))
+        else { return nil }
+        return String(raw[..<start])
     }
 
     func rate(_ model: String?) -> PricingRate? { canonical(model).flatMap { models[$0] } }
@@ -101,14 +122,124 @@ struct PricingDocument: Codable, Sendable {
 }
 
 struct PricingSnapshot: Sendable {
+    struct ResolvedModel: Sendable {
+        static let unpricedSignature = "pricing-v4|unpriced|unpriced"
+        static let unpriced = ResolvedModel(
+            apiCanonical: nil,
+            apiRate: nil,
+            creditCanonical: nil,
+            creditRate: nil,
+            signature: unpricedSignature,
+            isAutoReview: false
+        )
+
+        let apiCanonical: String?
+        let apiRate: PricingRate?
+        let creditCanonical: String?
+        let creditRate: PricingRate?
+        let signature: String
+        let isAutoReview: Bool
+
+        var apiNeedsContext: Bool { apiRate?.needsContext == true }
+        var creditNeedsContext: Bool { creditRate?.needsContext == true }
+
+        func estimateAPI(usage: TokenUsage, requestInputTokens: Int64?) -> Double? {
+            apiRate?.estimate(usage, requestInput: requestInputTokens)
+        }
+
+        func estimateCredits(usage: TokenUsage, requestInputTokens: Int64?, serviceTier: String?) -> Double? {
+            guard let rate = creditRate,
+                  let multiplier = Self.serviceTierMultiplier(rate: rate, serviceTier: serviceTier)
+            else { return nil }
+            guard rate.cacheWriteInputUnverified != true || usage.cacheWriteInputTokens == 0 else { return nil }
+            return rate.estimate(usage, requestInput: requestInputTokens, multiplier: multiplier)
+        }
+
+        func creditUnpricedReason(usage: TokenUsage, requestInputTokens: Int64?, serviceTier: String?) -> String {
+            guard usage.hasCompleteBreakdown else { return "incompleteTokenBreakdown" }
+            guard let rate = creditRate else { return "unknownModel" }
+            if Self.serviceTierMultiplier(rate: rate, serviceTier: serviceTier) == nil { return "unknownServiceTier" }
+            if rate.cacheWriteInputUnverified == true && usage.cacheWriteInputTokens > 0 { return "unverifiedCacheWrite" }
+            return "unsupportedContext"
+        }
+
+        private static func serviceTierMultiplier(rate: PricingRate, serviceTier: String?) -> Double? {
+            guard let tiers = rate.serviceTiers else { return nil }
+            guard let serviceTier else { return tiers["standard"] }
+            if let direct = tiers[serviceTier] { return direct }
+            return tiers[serviceTier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        }
+    }
+
     let document: PricingDocument
     let effectiveCreditRates: [String: PricingRate]
     let metadata: UsagePricingMetadata
     let apiSignatures: [String: String]
     let creditSignatures: [String: String]
+    let resolvedModels: [String: ResolvedModel]
 
     func creditRate(_ model: String?) -> PricingRate? {
-        document.credits.canonical(model).flatMap { effectiveCreditRates[$0] }
+        resolved(for: model).creditRate
+    }
+
+    func resolved(for model: String?) -> ResolvedModel {
+        guard let model else { return .unpriced }
+        if let cached = resolvedModels[model] { return cached }
+        let normalized = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return .unpriced }
+        if let cached = resolvedModels[normalized] { return cached }
+        return Self.resolveUncached(
+            normalizedModel: normalized,
+            document: document,
+            effectiveCreditRates: effectiveCreditRates,
+            apiSignatures: apiSignatures,
+            creditSignatures: creditSignatures
+        )
+    }
+
+    static func resolveUncached(
+        normalizedModel: String,
+        document: PricingDocument,
+        effectiveCreditRates: [String: PricingRate],
+        apiSignatures: [String: String],
+        creditSignatures: [String: String]
+    ) -> ResolvedModel {
+        let apiCanonical = document.api.canonical(normalizedModel)
+        let creditCanonical = document.credits.canonical(normalizedModel)
+        let isAutoReview = normalizedModel == AutoReviewBillingPolicy.model
+        if apiCanonical == nil && creditCanonical == nil && !isAutoReview {
+            return .unpriced
+        }
+        let apiSig = apiCanonical.flatMap { apiSignatures[$0] } ?? "unpriced"
+        let creditSig = creditCanonical.flatMap { creditSignatures[$0] } ?? "unpriced"
+        let exemption = isAutoReview ? "|\(AutoReviewBillingPolicy.identifier)" : ""
+        return ResolvedModel(
+            apiCanonical: apiCanonical,
+            apiRate: apiCanonical.flatMap { document.api.models[$0] },
+            creditCanonical: creditCanonical,
+            creditRate: creditCanonical.flatMap { effectiveCreditRates[$0] },
+            signature: "pricing-v4|\(apiSig)|\(creditSig)\(exemption)",
+            isAutoReview: isAutoReview
+        )
+    }
+}
+
+private final class BuiltinSnapshotCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: (snapshot: PricingSnapshot, validUntil: Date)?
+
+    func snapshot(at now: Date, build: () -> (PricingSnapshot, Date)) -> PricingSnapshot {
+        lock.lock()
+        if let cached, now < cached.validUntil {
+            lock.unlock()
+            return cached.snapshot
+        }
+        lock.unlock()
+        let fresh = build()
+        lock.lock()
+        cached = fresh
+        lock.unlock()
+        return fresh.0
     }
 }
 
@@ -128,8 +259,38 @@ enum PricingCatalog {
         } catch { fatalError("Invalid bundled pricing: \(error)") }
     }()
 
+    private static let builtinDocumentFingerprint: String = digest(builtinDocument)
+    private static let builtinAPISignatures: [String: String] = Dictionary(
+        uniqueKeysWithValues: builtinDocument.api.models.map { ($0.key, $0.key + "/" + digest($0.value)) }
+    )
+    private static let builtinPromotionCutoffs: [Date] = {
+        var cutoffs: Set<Date> = []
+        for rate in builtinDocument.credits.models.values {
+            for promotion in (rate.serviceTierPromotions ?? [:]).values {
+                if let end = SharedFormatters.parseISO8601(promotion.endsAt) {
+                    cutoffs.insert(end)
+                }
+            }
+        }
+        return cutoffs.sorted()
+    }()
+    private static let builtinCache = BuiltinSnapshotCache()
+
     static var builtin: PricingSnapshot {
-        snapshot(builtinDocument, source: "builtin", path: nil, error: nil)
+        let now = Date()
+        return builtinCache.snapshot(at: now) {
+            let nextCutoff = builtinPromotionCutoffs.first { $0 > now } ?? .distantFuture
+            let built = snapshot(
+                builtinDocument,
+                source: "builtin",
+                path: nil,
+                error: nil,
+                now: now,
+                precomputedDocumentFingerprint: builtinDocumentFingerprint,
+                precomputedAPISignatures: builtinAPISignatures
+            )
+            return (built, nextCutoff)
+        }
     }
 
     // Pin one immutable document throughout a scan, including replay and
@@ -146,8 +307,14 @@ enum PricingCatalog {
             let missing = (error as NSError).domain == NSCocoaErrorDomain
                 && [NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains((error as NSError).code)
             if explicit == nil && missing { return builtin }
-            return snapshot(builtinDocument, source: "builtin", path: url.path,
-                            error: "Custom pricing rejected; using built-in rates. \(error.localizedDescription)")
+            return snapshot(
+                builtinDocument,
+                source: "builtin",
+                path: url.path,
+                error: "Custom pricing rejected; using built-in rates. \(error.localizedDescription)",
+                precomputedDocumentFingerprint: builtinDocumentFingerprint,
+                precomputedAPISignatures: builtinAPISignatures
+            )
         }
     }
 
@@ -158,15 +325,21 @@ enum PricingCatalog {
         return try decode(data)
     }
 
-    static func snapshot(_ document: PricingDocument, source: String, path: String?, error: String?,
-                         now: Date = Date()) -> PricingSnapshot {
+    static func snapshot(
+        _ document: PricingDocument,
+        source: String,
+        path: String?,
+        error: String?,
+        now: Date = Date(),
+        precomputedDocumentFingerprint: String? = nil,
+        precomputedAPISignatures: [String: String]? = nil
+    ) -> PricingSnapshot {
         // Freeze effective rates for the whole scan. Keep the authored card for export and health checks.
-        let formatter = ISO8601DateFormatter()
         var activePromotions: [String: [String: Double]] = [:]
         let effectiveCreditRates = document.credits.models.mapValues { rate in
             var effective = rate
             for (tier, promotion) in rate.serviceTierPromotions ?? [:] {
-                if let end = formatter.date(from: promotion.endsAt), now < end {
+                if let end = SharedFormatters.parseISO8601(promotion.endsAt), now < end {
                     effective.serviceTiers?[tier] = promotion.multiplier
                 }
             }
@@ -176,14 +349,45 @@ enum PricingCatalog {
         for (model, rate) in effectiveCreditRates where rate.serviceTiers != document.credits.models[model]?.serviceTiers {
             activePromotions[model] = rate.serviceTiers
         }
-        let documentFingerprint = digest(document)
+        let documentFingerprint = precomputedDocumentFingerprint ?? digest(document)
         let fingerprint = activePromotions.isEmpty ? documentFingerprint : digest([documentFingerprint, digest(activePromotions)])
-        return PricingSnapshot(document: document, effectiveCreditRates: effectiveCreditRates,
-            metadata: UsagePricingMetadata(source: source, configurationPath: path,
-            configurationError: error, fingerprint: fingerprint, basis: "current-rates",
-            api: document.api.metadata, credits: document.credits.metadata),
-            apiSignatures: Dictionary(uniqueKeysWithValues: document.api.models.map { ($0.key, $0.key + "/" + digest($0.value)) }),
-            creditSignatures: Dictionary(uniqueKeysWithValues: effectiveCreditRates.map { ($0.key, $0.key + "/" + digest($0.value)) }))
+        let apiSignatures = precomputedAPISignatures ?? Dictionary(
+            uniqueKeysWithValues: document.api.models.map { ($0.key, $0.key + "/" + digest($0.value)) }
+        )
+        let creditSignatures = Dictionary(
+            uniqueKeysWithValues: effectiveCreditRates.map { ($0.key, $0.key + "/" + digest($0.value)) }
+        )
+        var knownNames = Set<String>()
+        knownNames.formUnion(document.api.models.keys)
+        knownNames.formUnion(document.api.aliases.keys)
+        knownNames.formUnion(document.credits.models.keys)
+        knownNames.formUnion(document.credits.aliases.keys)
+        knownNames.insert(AutoReviewBillingPolicy.model)
+        let resolvedModels = Dictionary(uniqueKeysWithValues: knownNames.map { name in
+            (name, PricingSnapshot.resolveUncached(
+                normalizedModel: name,
+                document: document,
+                effectiveCreditRates: effectiveCreditRates,
+                apiSignatures: apiSignatures,
+                creditSignatures: creditSignatures
+            ))
+        })
+        return PricingSnapshot(
+            document: document,
+            effectiveCreditRates: effectiveCreditRates,
+            metadata: UsagePricingMetadata(
+                source: source,
+                configurationPath: path,
+                configurationError: error,
+                fingerprint: fingerprint,
+                basis: "current-rates",
+                api: document.api.metadata,
+                credits: document.credits.metadata
+            ),
+            apiSignatures: apiSignatures,
+            creditSignatures: creditSignatures,
+            resolvedModels: resolvedModels
+        )
     }
 
     static func digest<T: Encodable>(_ value: T) -> String {

@@ -105,7 +105,7 @@ struct PricingPolicyReview: Encodable {
 enum PricingHealth {
     static func report(_ snapshot: PricingSnapshot, now: Date = Date()) -> PricingHealthReport {
         // Date-only maintenance deadlines use UTC consistently across clients.
-        let day = String(ISO8601DateFormatter().string(from: now).prefix(10))
+        let day = String(SharedFormatters.iso8601String(from: now).prefix(10))
         let builtin = PricingCatalog.builtin
         return PricingHealthReport(checkedOn: day,
             configurationStatus: snapshot.metadata.configurationError == nil ? "valid" : "fallback",

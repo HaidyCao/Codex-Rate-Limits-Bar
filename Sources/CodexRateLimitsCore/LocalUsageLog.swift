@@ -29,8 +29,15 @@ enum LocalUsageLog {
         }
 
         func parse(_ value: String?) -> Date? {
-            guard let value else { return nil }
-            return fractional.date(from: value) ?? plain.date(from: value)
+            guard let value, !value.isEmpty else { return nil }
+            switch SharedFormatters.parseRFC3339Fast(value) {
+            case .parsed(let date):
+                return date
+            case .invalid:
+                return nil
+            case .unsupported:
+                return fractional.date(from: value) ?? plain.date(from: value)
+            }
         }
     }
 

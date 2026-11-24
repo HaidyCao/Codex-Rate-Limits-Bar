@@ -175,11 +175,11 @@ enum OfficialResponseNormalizer {
             let raw = number.doubleValue
             let seconds = raw > 10_000_000_000 ? raw / 1000 : raw
             guard validEpochSeconds(seconds) else { return nil }
-            return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: seconds))
+            return SharedFormatters.iso8601String(from: Date(timeIntervalSince1970: seconds))
         }
         guard let string = value as? String, let date = parseIsoDate(string),
               validEpochSeconds(date.timeIntervalSince1970) else { return nil }
-        return ISO8601DateFormatter().string(from: date)
+        return SharedFormatters.iso8601String(from: date)
     }
 
     private static func resetCreditTypeLabel(_ value: String?) -> String {

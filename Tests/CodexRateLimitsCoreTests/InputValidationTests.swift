@@ -138,6 +138,46 @@ final class InputValidationTests: XCTestCase {
         XCTAssertEqual(decoded, expected)
     }
 
+    func testFastRFC3339ParserMatchesFoundationISO8601AcrossFormatsAndRejectsInvalidDates() throws {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+
+        let validSamples = [
+            "1970-01-01T00:00:00Z",
+            "2000-02-29T23:59:59Z",
+            "2026-10-07T11:00:00Z",
+            "2026-10-07T11:00:00.125Z",
+            "2026-11-19T08:30:45.123+08:00",
+            "2027-03-01T00:00:00-08:00",
+            "2026-11-24T16:15:30+0530",
+        ]
+        for sample in validSamples {
+            let expected = try XCTUnwrap(fractional.date(from: sample) ?? plain.date(from: sample), sample)
+            guard case .parsed(let fast) = SharedFormatters.parseRFC3339Fast(sample) else {
+                XCTFail("Expected fast path to parse \(sample)")
+                continue
+            }
+            XCTAssertEqual(fast.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 1e-6, sample)
+            XCTAssertEqual(try XCTUnwrap(SharedFormatters.parseISO8601(sample)).timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 1e-6, sample)
+        }
+
+        // Sub-millisecond fractional precision is preserved cleanly.
+        let microSample = "2026-11-19T08:30:45.123456+08:00"
+        let base = try XCTUnwrap(plain.date(from: "2026-11-19T08:30:45+08:00"))
+        XCTAssertEqual(try XCTUnwrap(SharedFormatters.parseISO8601(microSample)).timeIntervalSince1970,
+                       base.timeIntervalSince1970 + 0.123456, accuracy: 1e-6)
+
+        for invalid in ["2026-02-30T00:00:00Z", "2026-13-01T00:00:00Z", "2026-10-07T24:00:00Z",
+                        "2026-10-07T11:00:00.Z", "2026-10-07", "not-a-date"] {
+            if case .parsed = SharedFormatters.parseRFC3339Fast(invalid) {
+                XCTFail("Fast path must not parse \(invalid)")
+            }
+            XCTAssertNil(SharedFormatters.parseISO8601(invalid), invalid)
+        }
+    }
+
     private func quota(_ window: [String: Any]) -> RateLimitPayload {
         OfficialResponseNormalizer.normalizeRateLimitResponse(["rateLimits": ["limitId": "codex", "primary": window]])
     }

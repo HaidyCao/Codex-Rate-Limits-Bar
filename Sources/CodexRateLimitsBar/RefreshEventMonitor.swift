@@ -13,6 +13,7 @@ final class RefreshEventMonitor: NSObject {
 
     func start() {
         let timer = Timer(timeInterval: 5, target: self, selector: #selector(heartbeat), userInfo: nil, repeats: true)
+        timer.tolerance = 1.0
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         let workspace = NSWorkspace.shared.notificationCenter

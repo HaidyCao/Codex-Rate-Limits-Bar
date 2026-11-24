@@ -31,6 +31,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var currentAutoLaunchError: String?
     private var currentNotificationError: String?
     private var lastLoggedErrorDetails: String?
+    private var isMenuOpen = false
+    private var lastRateStatusKey: StatusBarImageKey?
+    private var lastLocalStatusKey: StatusBarImageKey?
+
+    private struct StatusBarImageKey: Equatable {
+        let top: String
+        let bottom: String?
+        let centerBottom: Bool
+        let fontSize: CGFloat
+        let alpha: CGFloat
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProcessInfo.processInfo.disableAutomaticTermination("Keep the Codex rate limits status item available")
@@ -153,7 +164,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @objc private func rebuildLocalUsage() { refreshController.refreshLocal(reason: .rebuild) }
 
-    func menuWillOpen(_ menu: NSMenu) { refreshController.heartbeat() }
+    func menuWillOpen(_ menu: NSMenu) {
+        isMenuOpen = true
+        refreshController.heartbeat()
+        renderMenuCards(state: refreshController.state, freshness: refreshController.freshness)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshEvents.stop()
@@ -301,29 +320,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let freshness = refreshController.freshness
         let quotaOld = freshness.quota.isStale || freshness.quota.error != nil
         let localOld = freshness.localUsage.isStale || freshness.localUsage.error != nil
-        accountItem.title = AppText.accountSource(state.accountContext)
-        accountItem.toolTip = AppText.accountSourceDetail(state.accountContext)
-        updateStatusImage(state.weeklyRemaining.map { "W \($0)%" } ?? "W --", reset: state.weeklyWindow?.resetDate.map(AppText.statusBarResetDate))
-        statusItem.button?.alphaValue = quotaOld ? 0.55 : 1
-        tokenStatusItem.button?.alphaValue = localOld ? 0.55 : 1
+
+        let rateTop = state.weeklyRemaining.map { "W \($0)%" } ?? "W --"
+        let rateReset = state.weeklyWindow?.resetDate.map(AppText.statusBarResetDate)
+        let rateAlpha: CGFloat = quotaOld ? 0.55 : 1
+        let rateKey = StatusBarImageKey(top: rateTop, bottom: rateReset, centerBottom: rateReset != nil, fontSize: 10, alpha: rateAlpha)
+        if rateKey != lastRateStatusKey {
+            lastRateStatusKey = rateKey
+            updateStatusImage(rateTop, reset: rateReset)
+            statusItem.button?.alphaValue = rateAlpha
+        }
+
+        let consumption = state.localUsage?.display?.consumptionLabel ?? AppText.consumption(nil)
+        let cacheHit = state.localUsage?.display?.cacheHitLabel ?? AppText.cacheHit(formatPercent(state.localUsage?.cacheHitPercent))
+        let localAlpha: CGFloat = localOld ? 0.55 : 1
+        let localKey = StatusBarImageKey(top: consumption, bottom: cacheHit, centerBottom: false, fontSize: 11, alpha: localAlpha)
+        if localKey != lastLocalStatusKey {
+            lastLocalStatusKey = localKey
+            tokenStatusItem.button?.image = makeStatusImage(top: consumption, bottom: cacheHit)
+            tokenStatusItem.button?.alphaValue = localAlpha
+        }
+
         let forecast = quotaOld ? nil : state.quotaForecast
         let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
-        rateLimitsView.update(weekly: state.weeklyWindow, forecast: forecast, weeklyQuotaCost: cost, credits: state.credits, freshness: freshness)
-        resetCreditsView.update(state.resetCredits, freshness: freshness.resetCredits)
-        localUsagePanelView.update(state.localUsage, freshness: freshness.localUsage)
-        statusItem.button?.toolTip = AppText.rateLimitTooltip(
+        let rateTooltip = AppText.rateLimitTooltip(
             weekly: state.weeklyRemaining.map { "\($0)%" } ?? "--", resetCount: state.resetAvailableCount,
             forecast: forecast, weeklyQuotaCost: cost) + "\n" + AppText.officialCreditsBalance(state.credits)
             + "\n" + AppText.refreshDetails(freshness)
-        let consumption = state.localUsage?.display?.consumptionLabel ?? AppText.consumption(nil)
-        let cacheHit = AppText.cacheHit(formatPercent(state.localUsage?.cacheHitPercent))
-        tokenStatusItem.button?.image = makeStatusImage(top: consumption, bottom: cacheHit)
-        tokenStatusItem.button?.toolTip = [state.localUsage?.display?.estimatedCostLabel,
+        if statusItem.button?.toolTip != rateTooltip {
+            statusItem.button?.toolTip = rateTooltip
+        }
+        let localTooltip = [state.localUsage?.display?.estimatedCostLabel,
             state.localUsage?.display?.estimatedCreditsLabel, state.localUsage?.display?.pricingCoverageLabel,
             AppText.unpricedUsageDetails(state.localUsage?.unpricedUsage), AppText.pricingDetails(state.localUsage?.pricing),
             AppText.autoReviewDetails(state.localUsage?.autoReviewUsage),
             state.localUsage.map(AppText.scanDetails), AppText.refreshDetails(freshness)].compactMap { $0 }.joined(separator: "\n")
+        if tokenStatusItem.button?.toolTip != localTooltip {
+            tokenStatusItem.button?.toolTip = localTooltip
+        }
+
+        if isMenuOpen {
+            renderMenuCards(state: state, freshness: freshness)
+        }
         updateCombinedError()
+    }
+
+    private func renderMenuCards(state: UsageRefreshState, freshness: RefreshSnapshot) {
+        let quotaOld = freshness.quota.isStale || freshness.quota.error != nil
+        let localOld = freshness.localUsage.isStale || freshness.localUsage.error != nil
+        let forecast = quotaOld ? nil : state.quotaForecast
+        let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
+        accountItem.title = AppText.accountSource(state.accountContext)
+        accountItem.toolTip = AppText.accountSourceDetail(state.accountContext)
+        rateLimitsView.update(weekly: state.weeklyWindow, forecast: forecast, weeklyQuotaCost: cost, credits: state.credits, freshness: freshness)
+        resetCreditsView.update(state.resetCredits, freshness: freshness.resetCredits)
+        localUsagePanelView.update(state.localUsage, freshness: freshness.localUsage)
     }
 
     private func updateCombinedError() {

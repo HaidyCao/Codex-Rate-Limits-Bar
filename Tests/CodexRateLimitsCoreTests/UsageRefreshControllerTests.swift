@@ -475,6 +475,30 @@ final class UsageRefreshControllerTests: XCTestCase {
         XCTAssertEqual(h.executor.count(.official), 0)
         XCTAssertEqual(h.executor.count(.local), 0)
     }
+
+    func testIdleHeartbeatSkipsRedundantNotificationsUntilFreshnessOrScheduleChanges() async throws {
+        let h = Harness()
+        h.controller.refresh()
+        try await h.complete(.official)
+        while h.executor.count(.local) > 0 { try await h.complete(.local) }
+        XCTAssertEqual(h.controller.freshness.localUsage.status, .success)
+
+        var changes = 0
+        h.controller.onChange = { changes += 1 }
+        h.controller.heartbeat()
+        h.stub.change { $0.now.addTimeInterval(5) }
+        h.controller.heartbeat()
+        XCTAssertEqual(changes, 0)
+
+        // Crossing the local-usage staleness threshold notifies even while suspended.
+        h.controller.sleep()
+        changes = 0
+        h.stub.change { $0.now.addTimeInterval(130) }
+        h.controller.heartbeat()
+        XCTAssertEqual(changes, 1)
+        h.controller.heartbeat()
+        XCTAssertEqual(changes, 1)
+    }
 }
 
 @MainActor

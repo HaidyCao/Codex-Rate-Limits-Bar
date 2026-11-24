@@ -1,6 +1,6 @@
 import Foundation
 
-struct TokenUsage: Codable, Equatable, Sendable {
+struct TokenUsage: Codable, Equatable, Hashable, Sendable {
     var inputTokens: Int64 = 0
     var cachedInputTokens: Int64 = 0
     var cacheWriteInputTokens: Int64 = 0
@@ -71,33 +71,21 @@ public enum USDFormatter {
             return "<$0.01"
         }
 
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSeparator = ","
-        formatter.decimalSeparator = "."
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
-        return formatter.string(from: EstimateDisplayNumber.number(amount)).map { "$\($0)" }
+        return SharedFormatters.usdString(from: EstimateDisplayNumber.number(amount)).map { "$\($0)" }
             ?? String(format: "$%.2f", amount)
     }
 }
 
 enum TokenCostEstimator {
-    static func canonicalModel(_ model: String?) -> String? { PricingCatalog.current.document.api.canonical(model) }
+    static func canonicalModel(_ model: String?) -> String? { PricingCatalog.current.resolved(for: model).apiCanonical }
     static func pricingSignature(for model: String) -> String {
-        let snapshot = PricingCatalog.current
-        let api = canonicalModel(model).flatMap { snapshot.apiSignatures[$0] } ?? "unpriced"
-        let credits = snapshot.document.credits.canonical(model).flatMap { snapshot.creditSignatures[$0] } ?? "unpriced"
-        let exemption = AutoReviewBillingPolicy.matches(model) ? "|\(AutoReviewBillingPolicy.identifier)" : ""
-        return "pricing-v4|\(api)|\(credits)\(exemption)"
+        PricingCatalog.current.resolved(for: model).signature
     }
     static func needsRequestContext(_ model: String?) -> Bool {
-        PricingCatalog.current.document.api.rate(model)?.needsContext == true
+        PricingCatalog.current.resolved(for: model).apiNeedsContext
     }
     static func estimateUSD(usage: TokenUsage, model: String?, requestInputTokens: Int64? = nil) -> Double? {
-        PricingCatalog.current.document.api.rate(model)?.estimate(usage, requestInput: requestInputTokens)
+        PricingCatalog.current.resolved(for: model).estimateAPI(usage: usage, requestInputTokens: requestInputTokens)
     }
 }
 
@@ -155,7 +143,8 @@ struct TokenCostAccumulator: Codable {
                       billingClass: AutoReviewBillingClass = .regular) {
         let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = raw.flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"
-        let signature = TokenCostEstimator.pricingSignature(for: label)
+        let resolved = PricingCatalog.current.resolved(for: label)
+        let signature = resolved.signature
         var bucket = buckets[label] ?? Bucket(pricingSignature: signature, api: Totals(), credits: Totals(),
                                               assumptions: UsageBillingAssumptions(), missing: [])
         bucket.usage.add(usage)
@@ -176,7 +165,7 @@ struct TokenCostAccumulator: Codable {
         }
         if serviceTier == nil { bucket.assumptions?.missingServiceTierTokens += usage.totalTokens }
         if requestInputTokens == nil { bucket.assumptions?.missingRequestContextTokens += usage.totalTokens }
-        if requestInputTokens == nil, TokenCostEstimator.needsRequestContext(label) {
+        if requestInputTokens == nil, resolved.apiNeedsContext {
             bucket.assumptions?.assumedAPITokens += usage.totalTokens
         }
         // A new event cannot upgrade stale cached requests to current prices.
@@ -186,27 +175,25 @@ struct TokenCostAccumulator: Codable {
                     bucket.missing?[index].tokens += usage.totalTokens
                 } else { bucket.missing?.append(Missing(kind: kind, tier: serviceTier, reason: reason, tokens: usage.totalTokens)) }
             }
-            if let cost = TokenCostEstimator.estimateUSD(usage: usage, model: label, requestInputTokens: requestInputTokens) {
+            if let cost = resolved.estimateAPI(usage: usage, requestInputTokens: requestInputTokens) {
                 bucket.api?.amount += cost
                 bucket.api?.pricedTokens += usage.totalTokens
             } else {
                 bucket.api?.unpricedTokens += usage.totalTokens
                 missing("api", !usage.hasCompleteBreakdown ? "incompleteTokenBreakdown"
-                    : TokenCostEstimator.canonicalModel(label) == nil
+                    : resolved.apiCanonical == nil
                     ? (billingClass == .unverifiedSafetyCheck ? "autoReviewContextUnverified" : "unknownModel") : "unsupportedContext")
             }
-            if let value = CodexCreditEstimator.estimate(usage: usage, model: label,
-                                                       requestInputTokens: requestInputTokens, serviceTier: serviceTier) {
+            if let value = resolved.estimateCredits(usage: usage, requestInputTokens: requestInputTokens, serviceTier: serviceTier) {
                 bucket.credits?.amount += value
                 bucket.credits?.pricedTokens += usage.totalTokens
                 if serviceTier == nil { bucket.credits?.assumedStandardTokens += usage.totalTokens }
-                if serviceTier == nil || (requestInputTokens == nil && CodexCreditEstimator.needsRequestContext(label)) {
+                if serviceTier == nil || (requestInputTokens == nil && resolved.creditNeedsContext) {
                     bucket.assumptions?.assumedCreditTokens += usage.totalTokens
                 }
             } else {
                 bucket.credits?.unpricedTokens += usage.totalTokens
-                let reason = CodexCreditEstimator.unpricedReason(usage: usage, model: label,
-                    requestInputTokens: requestInputTokens, serviceTier: serviceTier)
+                let reason = resolved.creditUnpricedReason(usage: usage, requestInputTokens: requestInputTokens, serviceTier: serviceTier)
                 missing("credits", reason == "unknownModel" && billingClass == .unverifiedSafetyCheck
                     ? "autoReviewContextUnverified" : reason)
             }

@@ -220,4 +220,31 @@ final class AccountContextTests: XCTestCase {
         XCTAssertEqual(result.sampleCount, 0)
         XCTAssertTrue(result.alerts.isEmpty)
     }
+
+    func testCachedRefreshIdentityTracksCredentialAndConfigFileChanges() throws {
+        let env = ["CODEX_HOME": directory.path]
+        let missing = CodexAccountSource.cachedRefreshIdentity(environment: env)
+        XCTAssertEqual(missing, CodexAccountSource(environment: env).refreshIdentity)
+        XCTAssertEqual(CodexAccountSource.cachedRefreshIdentity(environment: env), missing)
+
+        try login(directory, account: "workspace-a")
+        let loggedIn = CodexAccountSource.cachedRefreshIdentity(environment: env)
+        XCTAssertNotEqual(loggedIn, missing)
+        XCTAssertEqual(loggedIn, CodexAccountSource(environment: env).refreshIdentity)
+
+        try login(directory, account: "workspace-b")
+        let switched = CodexAccountSource.cachedRefreshIdentity(environment: env)
+        XCTAssertNotEqual(switched, loggedIn)
+        XCTAssertEqual(switched, CodexAccountSource(environment: env).refreshIdentity)
+
+        try Data("cli_auth_credentials_store = \"keyring\"\n".utf8)
+            .write(to: directory.appendingPathComponent("config.toml"))
+        let keyring = CodexAccountSource.cachedRefreshIdentity(environment: env)
+        XCTAssertNotEqual(keyring, switched)
+        XCTAssertEqual(keyring, CodexAccountSource(environment: env).refreshIdentity)
+
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("config.toml"))
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("auth.json"))
+        XCTAssertEqual(CodexAccountSource.cachedRefreshIdentity(environment: env), missing)
+    }
 }

@@ -26,6 +26,25 @@ public final class UsageRefreshController {
     private var suspended = false
     private var stopped = false
     private var activeAlerts: [String: ActiveQuotaAlert] = [:]
+    private var lastNotifiedFreshness: [RefreshSource: FreshnessMarker] = [:]
+
+    private struct FreshnessMarker: Equatable {
+        let status: RefreshPhase
+        let isStale: Bool
+    }
+
+    private func currentFreshnessMarkers(at time: Date) -> [RefreshSource: FreshnessMarker] {
+        let snapshot = coordinator.snapshot(now: time)
+        return Dictionary(uniqueKeysWithValues: RefreshSource.allCases.map {
+            let value = snapshot[$0]
+            return ($0, FreshnessMarker(status: value.status, isStale: value.isStale))
+        })
+    }
+
+    private func notifyChange() {
+        lastNotifiedFreshness = currentFreshnessMarkers(at: now())
+        if let onChange { onChange() }
+    }
 
     public convenience init() {
         self.init(services: .live(), executor: DispatchRefreshExecutor())
@@ -48,7 +67,7 @@ public final class UsageRefreshController {
             operations[ticket.id]?.cancel()
         }
         state = UsageRefreshState()
-        onChange?()
+        notifyChange()
         refresh()
     }
 
@@ -73,16 +92,19 @@ public final class UsageRefreshController {
         guard !stopped else { return }
         synchronizeAccount()
         expireAlerts()
-        for ticket in coordinator.expire(now: now()) { operations[ticket.id]?.cancel() }
+        let expired = coordinator.expire(now: now())
+        for ticket in expired { operations[ticket.id]?.cancel() }
         refreshOfficial(reason: .timer)
         refreshLocal(reason: .timer)
-        onChange?()
+        if !expired.isEmpty || currentFreshnessMarkers(at: now()) != lastNotifiedFreshness {
+            notifyChange()
+        }
     }
 
     public func sleep() {
         suspended = true
         invalidateWork()
-        onChange?()
+        notifyChange()
     }
 
     public func wake() {
@@ -94,7 +116,7 @@ public final class UsageRefreshController {
     public func setNetworkAvailable(_ available: Bool) {
         let restored = coordinator.setNetworkAvailable(available)
         if restored { refreshOfficial(reason: .recovery) }
-        onChange?()
+        notifyChange()
     }
 
     public func stop() {
@@ -115,7 +137,7 @@ public final class UsageRefreshController {
         invalidateAlerts()
         for ticket in coordinator.changeAccount(to: identity, now: now()) { operations[ticket.id]?.cancel() }
         state = UsageRefreshState()
-        onChange?()
+        notifyChange()
     }
 
     public func refreshOfficial(reason: RefreshReason = .manual) {
@@ -126,7 +148,7 @@ public final class UsageRefreshController {
         operations[ticket.id] = cancellation
         let services = services
         let alertsEnabled = alertsEnabled
-        onChange?()
+        notifyChange()
         executor.execute(.official) { [weak self] in
             let result = Result { () throws -> (OfficialUsageUpdate, QuotaMonitorSnapshot?) in
                 try cancellation.check()
@@ -160,7 +182,7 @@ public final class UsageRefreshController {
         let accepted = coordinator.complete(ticket, outcomes: outcomes, now: now(), resetHistory: changedContext)
         operations.removeValue(forKey: ticket.id)
         if accepted, case .success(let value) = result { applyOfficial(value.0, monitor: value.1) }
-        onChange?()
+        notifyChange()
         refreshOfficial(reason: .timer)
     }
 
@@ -173,7 +195,7 @@ public final class UsageRefreshController {
         let services = services
         let request = LocalUsageRequest(weeklyWindow: state.weeklyWindow, accountContext: state.accountContext,
                                         quotaSampleAt: state.quotaSampleAt, rebuild: ticket.rebuild)
-        onChange?()
+        notifyChange()
         executor.execute(.local) { [weak self] in
             let result = Result {
                 try cancellation.check()
@@ -196,7 +218,7 @@ public final class UsageRefreshController {
         let accepted = coordinator.complete(ticket, outcomes: [.localUsage: outcome], now: now())
         operations.removeValue(forKey: ticket.id)
         if accepted, outcome.phase != .failed, case .success(let value) = result { state.localUsage = value }
-        onChange?()
+        notifyChange()
         refreshLocal(reason: .timer)
     }
 
@@ -265,7 +287,7 @@ public final class UsageRefreshController {
         state.quotaAlertError = error
         if error != nil {
             cancelAlerts([request.identifier])
-            onChange?()
+            notifyChange()
             return
         }
         delivery.accepted = true
@@ -280,14 +302,14 @@ public final class UsageRefreshController {
             let error = services.acknowledgeAlert(request.event)
             DispatchQueue.main.async { self?.finishAlertAcknowledgement(request, error: error) }
         }
-        onChange?()
+        notifyChange()
     }
 
     private func finishAlertAcknowledgement(_ request: QuotaAlertRequest, error: String?) {
         synchronizeAccount()
         guard activeAlerts.removeValue(forKey: request.identifier) != nil else { return }
         state.quotaMonitorError = error
-        onChange?()
+        notifyChange()
     }
 
     private func expireAlerts() {

@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct UsageFileStamp: Codable, Equatable {
+struct UsageFileStamp: Codable, Equatable, Hashable {
     let identity: String
     let size: UInt64
     let modifiedAt: Date
@@ -53,18 +53,32 @@ enum UsageFileIdentity {
     }
 
     static func prefixHasher(_ handle: FileHandle, count: UInt64) throws -> SHA256 {
+        var buffer = Data()
+        return try prefixHasher(handle, count: count, buffer: &buffer)
+    }
+
+    static func prefixHasher(_ handle: FileHandle, count: UInt64, buffer: inout Data) throws -> SHA256 {
         try handle.seek(toOffset: 0)
         var remaining = count
         var hasher = SHA256()
+        let chunkSize = 1_048_576
+        if remaining > 0, buffer.count < chunkSize {
+            buffer = Data(count: chunkSize)
+        }
         while remaining > 0 {
-            try autoreleasepool {
-                try RefreshWork.check()
-                guard let chunk = try handle.read(upToCount: Int(min(remaining, 1_048_576))), !chunk.isEmpty else {
-                    throw RuntimeError("Session file ended while verifying its cached prefix")
-                }
-                hasher.update(data: chunk)
-                remaining -= UInt64(chunk.count)
+            try RefreshWork.check()
+            let requestCount = min(chunkSize, Int(remaining))
+            let bytesRead = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let baseAddress = raw.baseAddress else { return 0 }
+                var result: Int
+                repeat { result = Darwin.read(handle.fileDescriptor, baseAddress, requestCount) } while result < 0 && errno == EINTR
+                return result
             }
+            guard bytesRead > 0 else {
+                throw RuntimeError("Session file ended while verifying its cached prefix")
+            }
+            hasher.update(data: buffer.prefix(bytesRead))
+            remaining -= UInt64(bytesRead)
         }
         return hasher
     }

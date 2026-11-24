@@ -74,11 +74,7 @@ public struct RefreshOutcome: Sendable {
     }
 
     public static func date(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value)
+        SharedFormatters.parseISO8601(value)
     }
 }
 
@@ -127,13 +123,12 @@ public struct RefreshCoordinator {
         }
 
         func snapshot(_ source: RefreshSource, now: Date, retry: Date?) -> DataFreshness {
-            let formatter = ISO8601DateFormatter()
             let age = dataAt.map { max(0, now.timeIntervalSince($0)) }
             let stale = dataAt.map { now.timeIntervalSince($0) > source.maximumAge || $0 > now.addingTimeInterval(5) } ?? false
             return DataFreshness(status: stale && phase == .success ? .stale : phase,
-                lastAttemptAtIso: attempted.map(formatter.string), lastSuccessAtIso: succeeded.map(formatter.string),
-                dataAtIso: dataAt.map(formatter.string), ageSeconds: age, isStale: stale, error: error,
-                nextRetryAtIso: retry.map(formatter.string))
+                lastAttemptAtIso: attempted.map(SharedFormatters.iso8601String), lastSuccessAtIso: succeeded.map(SharedFormatters.iso8601String),
+                dataAtIso: dataAt.map(SharedFormatters.iso8601String), ageSeconds: age, isStale: stale, error: error,
+                nextRetryAtIso: retry.map(SharedFormatters.iso8601String))
         }
     }
     private struct LaneState {
@@ -297,16 +292,50 @@ public struct RefreshCoordinator {
 public final class RefreshCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
+    private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
     private let deadline: Date
     private let now: @Sendable () -> Date
 
     public convenience init(deadline: Date) { self.init(deadline: deadline, now: Date.init) }
     init(deadline: Date, now: @escaping @Sendable () -> Date) { self.deadline = deadline; self.now = now }
-    public func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+
+    public func cancel() {
+        lock.lock()
+        let shouldFire = !cancelled
+        cancelled = true
+        let handlers = shouldFire ? Array(cancelHandlers.values) : []
+        cancelHandlers.removeAll()
+        lock.unlock()
+        for handler in handlers { handler() }
+    }
+
     public func check() throws {
         lock.lock(); let cancelled = cancelled; lock.unlock()
         if cancelled { throw RuntimeError("Refresh cancelled.") }
         if now() > deadline { throw RuntimeError("Refresh timed out.") }
+    }
+
+    var remainingTime: TimeInterval {
+        max(0, deadline.timeIntervalSince(now()))
+    }
+
+    func addCancelHandler(_ handler: @escaping @Sendable () -> Void) -> UUID? {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            handler()
+            return nil
+        }
+        let id = UUID()
+        cancelHandlers[id] = handler
+        lock.unlock()
+        return id
+    }
+
+    func removeCancelHandler(_ id: UUID) {
+        lock.lock()
+        cancelHandlers.removeValue(forKey: id)
+        lock.unlock()
     }
 }
 
@@ -314,11 +343,28 @@ enum RefreshWork {
     @TaskLocal static var cancellation: RefreshCancellation?
     static func check() throws { try cancellation?.check() }
     static func wait(_ semaphore: DispatchSemaphore, timeout: TimeInterval) throws -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
+        try check()
+        let token = cancellation
+        let handlerID = token?.addCancelHandler { semaphore.signal() }
+        defer {
+            if let handlerID { token?.removeCancelHandler(handlerID) }
+        }
+        let wallDeadline = Date().addingTimeInterval(max(0, timeout))
+        while true {
             try check()
-            if semaphore.wait(timeout: .now() + min(0.05, max(0, deadline.timeIntervalSinceNow))) == .success { return true }
-        } while Date() < deadline
-        return false
+            let remainingWall = wallDeadline.timeIntervalSinceNow
+            let remainingToken = token?.remainingTime ?? remainingWall
+            let slice = min(remainingWall, remainingToken)
+            if slice <= 0 {
+                try check()
+                return false
+            }
+            if semaphore.wait(timeout: .now() + slice) == .success {
+                try check()
+                return true
+            }
+            try check()
+            if Date() >= wallDeadline { return false }
+        }
     }
 }

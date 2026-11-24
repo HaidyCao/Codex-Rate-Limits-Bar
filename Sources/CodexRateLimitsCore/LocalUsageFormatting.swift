@@ -2,11 +2,7 @@ import Foundation
 
 enum LocalUsageFormatting {
     static func localDateString(_ date: Date, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        SharedFormatters.localDateString(date, timeZone: timeZone)
     }
 
     static func formatCacheHitPercent(_ percent: Double?) -> String {
@@ -21,7 +17,7 @@ enum LocalUsageFormatting {
             validRecords: 0, usageEvents: 0, issues: [UsageScanIssue(kind: .cacheUnavailable, path: nil, count: 1,
                                                                  message: errorMessage(error))])
         var snapshot = LocalUsageSnapshot(
-            fetchedAtIso: ISO8601DateFormatter().string(from: now),
+            fetchedAtIso: SharedFormatters.iso8601String(from: now),
             source: source,
             timezone: TimeZone.current.identifier,
             localDate: localDateString(now, timeZone: .current),

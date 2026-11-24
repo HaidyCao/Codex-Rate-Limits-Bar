@@ -33,12 +33,12 @@ func arrayValue(_ value: Any?) -> [Any] {
 }
 
 func isoNow() -> String {
-    ISO8601DateFormatter().string(from: Date())
+    SharedFormatters.iso8601String(from: Date())
 }
 
 func isoFromEpochSeconds(_ seconds: Int?) -> String? {
     guard let seconds, validEpochSeconds(Double(seconds)) else { return nil }
-    return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    return SharedFormatters.iso8601String(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
 }
 
 // Keep external timestamps within nonnegative, four-digit ISO calendar years.
@@ -47,15 +47,7 @@ func validEpochSeconds(_ seconds: Double) -> Bool {
 }
 
 func parseIsoDate(_ value: String?) -> Date? {
-    guard let value else { return nil }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = fractional.date(from: value) {
-        return date
-    }
-    let plain = ISO8601DateFormatter()
-    plain.formatOptions = [.withInternetDateTime]
-    return plain.date(from: value)
+    SharedFormatters.parseISO8601(value)
 }
 
 func errorMessage(_ error: Error) -> String {
@@ -77,7 +69,7 @@ func appendSharedLog(_ message: String) {
         .appendingPathComponent("Library")
         .appendingPathComponent("Logs")
         .appendingPathComponent("Codex Rate Limits Bar.log")
-    let timestamp = ISO8601DateFormatter().string(from: Date())
+    let timestamp = SharedFormatters.iso8601String(from: Date())
     guard let data = "\(timestamp) \(message)\n".data(using: .utf8) else { return }
 
     do {

@@ -73,7 +73,9 @@ final class SelectedCodexSession: @unchecked Sendable {
     }
 
     private var source: CodexAccountSource { CodexAccountSource(environment: environment, home: home) }
-    var identity: String { CodexAccountContext.digest([selection.identity, source.refreshIdentity]) }
+    var identity: String {
+        CodexAccountContext.digest([selection.identity, CodexAccountSource.cachedRefreshIdentity(environment: environment, home: home)])
+    }
 
     func official(_ cancellation: RefreshCancellation) throws -> OfficialUsageUpdate {
         try RefreshWork.$cancellation.withValue(cancellation) {

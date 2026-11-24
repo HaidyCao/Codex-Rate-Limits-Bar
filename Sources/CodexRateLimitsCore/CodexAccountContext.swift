@@ -25,6 +25,7 @@ struct CodexAccountSource {
     let authFile: URL
     let credentials: [String: Any]?
     let usesFileCredentials: Bool
+    private let claims: [String: Any]
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment,
          home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -40,11 +41,12 @@ struct CodexAccountSource {
         let otherStore = config.range(of: #"(?m)^\s*cli_auth_credentials_store\s*=\s*["'](keyring|auto|ephemeral)["']"#,
                                       options: .regularExpression) != nil
         usesFileCredentials = !otherStore
+        claims = Self.decodeClaims(tokens: credentials?["tokens"] as? [String: Any] ?? [:])
     }
 
     var tokens: [String: Any] { credentials?["tokens"] as? [String: Any] ?? [:] }
 
-    private var claims: [String: Any] {
+    private static func decodeClaims(tokens: [String: Any]) -> [String: Any] {
         for key in ["id_token", "access_token"] {
             guard let token = tokens[key] as? String else { continue }
             let parts = token.split(separator: ".", omittingEmptySubsequences: false)
@@ -83,5 +85,60 @@ struct CodexAccountSource {
         let fallback = credentials.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
             .map { CodexAccountContext.digest([$0.base64EncodedString()]) } ?? "no-file-credentials"
         return CodexAccountContext.digest([codexHome.path, authFile.path, String(usesFileCredentials), identityKey ?? fallback])
+    }
+
+    /// Reuse the computed refresh identity while auth.json and config.toml keep
+    /// identical file stamps, avoiding repeated file I/O and JWT/SHA-256 work on
+    /// the 5-second main-thread heartbeat.
+    static func cachedRefreshIdentity(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String {
+        let path = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+        let codexHome = CodexPaths.canonical(path.map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex"))
+        let authFile = CodexPaths.canonical(codexHome.appendingPathComponent("auth.json"))
+        let configFile = CodexPaths.canonical(codexHome.appendingPathComponent("config.toml"))
+        let key = RefreshIdentityCache.Key(
+            codexHome: codexHome.path,
+            authFile: authFile.path,
+            authStamp: UsageFileStamp.read(authFile),
+            configStamp: UsageFileStamp.read(configFile)
+        )
+        if let cached = refreshIdentityCache.value(for: key) {
+            return cached
+        }
+        let identity = CodexAccountSource(environment: environment, home: home).refreshIdentity
+        refreshIdentityCache.store(identity, for: key)
+        return identity
+    }
+
+    private static let refreshIdentityCache = RefreshIdentityCache()
+}
+
+private final class RefreshIdentityCache: @unchecked Sendable {
+    struct Key: Hashable {
+        let codexHome: String
+        let authFile: String
+        let authStamp: UsageFileStamp?
+        let configStamp: UsageFileStamp?
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: (key: Key, identity: String)] = [:]
+
+    func value(for key: Key) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let existing = entries[key.codexHome], existing.key == key else { return nil }
+        return existing.identity
+    }
+
+    func store(_ identity: String, for key: Key) {
+        lock.lock()
+        defer { lock.unlock() }
+        if entries.count >= 64, entries[key.codexHome] == nil {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries[key.codexHome] = (key, identity)
     }
 }

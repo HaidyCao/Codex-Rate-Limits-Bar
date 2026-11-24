@@ -3,7 +3,7 @@ import Foundation
 public enum CodexBackend {
     private static let localUsageScanner = LocalUsageScanner()
 
-    public static func currentRefreshIdentity() -> String { CodexAccountSource().refreshIdentity }
+    public static func currentRefreshIdentity() -> String { CodexAccountSource.cachedRefreshIdentity() }
 
     public static func readRateLimits(cancellation: RefreshCancellation? = nil) throws -> RateLimitPayload {
         try RefreshWork.$cancellation.withValue(cancellation) { try OfficialUsageClient().readAccountPayload(includeUsage: false) }

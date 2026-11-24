@@ -250,6 +250,17 @@ final class RefreshStateTests: XCTestCase {
             try RefreshWork.wait(DispatchSemaphore(value: 0), timeout: 10)
         })
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+
+        // Concurrent cancel() wakes the blocked semaphore immediately without polling.
+        let concurrent = RefreshCancellation(deadline: Date().addingTimeInterval(10))
+        let cancelStart = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.03) {
+            concurrent.cancel()
+        }
+        XCTAssertThrowsError(try RefreshWork.$cancellation.withValue(concurrent) {
+            try RefreshWork.wait(DispatchSemaphore(value: 0), timeout: 10)
+        })
+        XCTAssertLessThan(Date().timeIntervalSince(cancelStart), 0.5)
     }
 
     func testOfficialFieldsDistinguishMissingBalanceFromZeroAndCountOnlyReset() throws {

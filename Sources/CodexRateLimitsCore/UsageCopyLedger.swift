@@ -1,10 +1,52 @@
-import CryptoKit
 import Foundation
 
 /// Replay copied sessions before aggregating them. Daily and weekly histories
 /// have separate source sets; neither can donate or remove the other's usage.
 final class UsageCopyLedger {
     static let currentVersion = 2
+
+    struct EventKey: Hashable, Comparable {
+        let session: String?
+        let activeSession: String?
+        let timestampSeconds: Double?
+        let usage: TokenUsage
+        let model: String?
+        let tier: String?
+        let requestInput: Int64?
+        let imported: Bool
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.session != rhs.session { return compareOptional(lhs.session, rhs.session) }
+            if lhs.activeSession != rhs.activeSession { return compareOptional(lhs.activeSession, rhs.activeSession) }
+            if lhs.timestampSeconds != rhs.timestampSeconds { return compareOptional(lhs.timestampSeconds, rhs.timestampSeconds) }
+            if lhs.usage != rhs.usage { return compareUsage(lhs.usage, rhs.usage) }
+            if lhs.model != rhs.model { return compareOptional(lhs.model, rhs.model) }
+            if lhs.tier != rhs.tier { return compareOptional(lhs.tier, rhs.tier) }
+            if lhs.requestInput != rhs.requestInput { return compareOptional(lhs.requestInput, rhs.requestInput) }
+            return !lhs.imported && rhs.imported
+        }
+
+        private static func compareOptional<T: Comparable>(_ lhs: T?, _ rhs: T?) -> Bool {
+            switch (lhs, rhs) {
+            case (nil, _?): return true
+            case (_?, nil): return false
+            case let (a?, b?): return a < b
+            case (nil, nil): return false
+            }
+        }
+
+        private static func compareUsage(_ lhs: TokenUsage, _ rhs: TokenUsage) -> Bool {
+            if lhs.totalTokens != rhs.totalTokens { return lhs.totalTokens < rhs.totalTokens }
+            if lhs.inputTokens != rhs.inputTokens { return lhs.inputTokens < rhs.inputTokens }
+            if lhs.cachedInputTokens != rhs.cachedInputTokens { return lhs.cachedInputTokens < rhs.cachedInputTokens }
+            if lhs.cacheWriteInputTokens != rhs.cacheWriteInputTokens { return lhs.cacheWriteInputTokens < rhs.cacheWriteInputTokens }
+            if lhs.outputTokens != rhs.outputTokens { return lhs.outputTokens < rhs.outputTokens }
+            if lhs.reasoningOutputTokens != rhs.reasoningOutputTokens { return lhs.reasoningOutputTokens < rhs.reasoningOutputTokens }
+            let leftRank = lhs.breakdownUnavailable.map { $0 ? 2 : 1 } ?? 0
+            let rightRank = rhs.breakdownUnavailable.map { $0 ? 2 : 1 } ?? 0
+            return leftRank < rightRank
+        }
+    }
 
     struct Contribution {
         let usage: TokenUsage
@@ -54,8 +96,8 @@ final class UsageCopyLedger {
     }
     private struct Trace {
         let path: String
-        var keys: [Data] = []
-        var positions: [Data: Int] = [:]
+        var keys: [Int] = []
+        var positions: [Int: Int] = [:]
     }
     private struct Position {
         let trace: Int
@@ -63,13 +105,13 @@ final class UsageCopyLedger {
     }
 
     private final class History {
-        var samples: [Data: Sample] = [:]
-        var values: [Data: OwnedUsage] = [:]
+        var samples: [Int: Sample] = [:]
+        var values: [Int: OwnedUsage] = [:]
         var traces: [Trace] = []
         var currentTraces: [String: Int] = [:]
         var hasConflict = false
 
-        func observe(key: Data, sample: Sample, delta: TokenUsage?, path: String, continuing: Bool, include: Bool) {
+        func observe(key: Int, sample: Sample, delta: TokenUsage?, path: String, continuing: Bool, include: Bool) {
             if var existing = samples[key] {
                 // Source metadata is not part of a token event's identity.
                 // Conflicting copies must neither double count nor upgrade
@@ -91,33 +133,36 @@ final class UsageCopyLedger {
             else { values[key] = OwnedUsage(usage: delta, path: path) }
         }
 
-        func resolve(weekly: Bool) throws -> [Contribution] {
+        func resolve(weekly: Bool, keysByID: [EventKey]) throws -> [Contribution] {
             guard !values.isEmpty else { return [] }
             // Identical physical copies need only one trace for alignment.
             // Ownership has already been recorded for every eligible source.
-            var seen: Set<[Data]> = []
+            var seen: Set<[Int]> = []
             let unique = traces.filter { seen.insert($0.keys).inserted }
-            var occurrences: [Data: [Position]] = [:]
+            var occurrences: [Int: [Position]] = [:]
+            occurrences.reserveCapacity(samples.count)
             for (trace, value) in unique.enumerated() {
                 try RefreshWork.check()
                 for (index, key) in value.keys.enumerated() {
                     occurrences[key, default: []].append(Position(trace: trace, index: index))
                 }
             }
-            for key in occurrences.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
+            for key in occurrences.keys.sorted(by: { keysByID[$0] < keysByID[$1] }) {
                 let positions = occurrences[key]!
                 guard positions.count > 1 else { continue }
                 try RefreshWork.check()
-                guard Set(positions.map { unique[$0.trace].path }).count > 1 else { continue }
-                let predecessors = Set(positions.map { position -> Data? in
-                    position.index > 0 ? unique[position.trace].keys[position.index - 1] : nil
-                })
-                guard predecessors.count > 1 else { continue }
+                let firstPath = unique[positions[0].trace].path
+                guard positions.contains(where: { unique[$0.trace].path != firstPath }) else { continue }
+                let firstPred: Int? = positions[0].index > 0 ? unique[positions[0].trace].keys[positions[0].index - 1] : nil
+                guard positions.contains(where: { position in
+                    let pred: Int? = position.index > 0 ? unique[position.trace].keys[position.index - 1] : nil
+                    return pred != firstPred
+                }) else { continue }
 
                 // The latest common anchor bounds only these converging
                 // traces. Other branches beyond that anchor stay independent.
                 let shortest = positions.min { $0.index < $1.index }!
-                var anchor: Data?
+                var anchor: Int?
                 for index in stride(from: shortest.index - 1, through: 0, by: -1) {
                     try RefreshWork.check()
                     let candidate = unique[shortest.trace].keys[index]
@@ -125,7 +170,7 @@ final class UsageCopyLedger {
                         unique[position.trace].positions[candidate].map { $0 < position.index } == true
                     }) { anchor = candidate; break }
                 }
-                var merged: Set<Data> = []
+                var merged: Set<Int> = []
                 for position in positions {
                     try RefreshWork.check()
                     let trace = unique[position.trace]
@@ -136,7 +181,7 @@ final class UsageCopyLedger {
                     let a = samples[lhs]!, b = samples[rhs]!
                     if a.usage.totalTokens != b.usage.totalTokens { return a.usage.totalTokens < b.usage.totalTokens }
                     if a.timestamp != b.timestamp { return a.timestamp < b.timestamp }
-                    return lhs.lexicographicallyPrecedes(rhs)
+                    return keysByID[lhs] < keysByID[rhs]
                 }
                 guard zip(ordered, ordered.dropFirst()).allSatisfy({
                     samples[$0.0]!.timestamp <= samples[$0.1]!.timestamp
@@ -148,7 +193,7 @@ final class UsageCopyLedger {
                     values[key] = value
                 }
             }
-            return values.keys.sorted { $0.lexicographicallyPrecedes($1) }.map { key in
+            return values.keys.sorted(by: { keysByID[$0] < keysByID[$1] }).map { key in
                 let sample = samples[key]!, value = values[key]!
                 return Contribution(usage: value.usage, model: sample.model, tier: sample.tier,
                     requestInput: sample.requestInput, timestamp: sample.timestampText,
@@ -161,8 +206,10 @@ final class UsageCopyLedger {
 
     private let daily = History()
     private let weekly = History()
-    private let trackWeekly: Bool
-    private var dailyOwners: [Data: String] = [:]
+    let trackWeekly: Bool
+    private var keyToID: [EventKey: Int] = [:]
+    private var keysByID: [EventKey] = []
+    private var dailyOwners: [Int: String] = [:]
     var path = ""
     var isWeeklySource = false
     var hasDailyConflict: Bool { daily.hasConflict }
@@ -170,7 +217,15 @@ final class UsageCopyLedger {
 
     init(trackWeekly: Bool) { self.trackWeekly = trackWeekly }
 
-    func observe(key: Data, current: TokenUsage, delta: TokenUsage?, continuing: Bool,
+    func intern(_ key: EventKey) -> Int {
+        if let existing = keyToID[key] { return existing }
+        let id = keysByID.count
+        keysByID.append(key)
+        keyToID[key] = id
+        return id
+    }
+
+    func observe(key: Int, current: TokenUsage, delta: TokenUsage?, continuing: Bool,
                  model: String?, tier: String?, requestInput: Int64?, timestamp: Date, timestampText: String?,
                  today: Bool, inWeeklyWindow: Bool, billingClass: AutoReviewBillingClass = .regular) {
         let sample = Sample(usage: current, timestamp: timestamp, timestampText: timestampText,
@@ -182,31 +237,19 @@ final class UsageCopyLedger {
     }
 
     func resolvedContributions() throws -> [Contribution] {
-        try daily.resolve(weekly: false) + weekly.resolve(weekly: true)
+        try daily.resolve(weekly: false, keysByID: keysByID) + weekly.resolve(weekly: true, keysByID: keysByID)
     }
 
-    func claimDaily(_ key: Data) -> Bool {
+    func claimDaily(_ key: Int) -> Bool {
         if let owner = dailyOwners[key] { return owner == path }
         dailyOwners[key] = path
         return true
     }
 
     static func eventKey(session: String?, activeSession: String?, timestamp: Date?, usage: TokenUsage,
-                         model: String?, tier: String?, requestInput: Int64?, imported: Bool) -> Data {
-        struct Identity: Encodable {
-            let session: String?
-            let activeSession: String?
-            let timestamp: Date?
-            let usage: TokenUsage
-            let model: String?
-            let tier: String?
-            let requestInput: Int64?
-            let imported: Bool
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let value = Identity(session: session, activeSession: activeSession, timestamp: timestamp, usage: usage,
-                             model: model, tier: tier, requestInput: requestInput, imported: imported)
-        return Data(SHA256.hash(data: try! encoder.encode(value)))
+                         model: String?, tier: String?, requestInput: Int64?, imported: Bool) -> EventKey {
+        EventKey(session: session, activeSession: activeSession,
+                 timestampSeconds: timestamp?.timeIntervalSince1970, usage: usage,
+                 model: model, tier: tier, requestInput: requestInput, imported: imported)
     }
 }
