@@ -167,4 +167,24 @@ final class CodexHomeSelectionTests: XCTestCase {
         XCTAssertEqual(newCache.cache.weeklyCostObservation?.history?.samples.count, oldCache.cache.weeklyCostObservation?.history?.samples.count)
         XCTAssertTrue(newCache.cache.files.keys.allSatisfy { $0.hasPrefix(CodexPaths.canonical(desktop).path + "/") })
     }
+
+    func testExcludedHomesHideAutoDiscoveredFoldersAndDecodeLegacySelections() throws {
+        let desktop = try profile(".codex")
+        let third = try profile(".codex-3")
+        let cli = try profile(".codex-cli")
+
+        let legacyJSON = Data(#"{"activeHome":"\#(desktop.path)","localHomes":["\#(desktop.path)","\#(cli.path)"]}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(CodexHomeSelection.self, from: legacyJSON).validated()
+        XCTAssertTrue(decodedLegacy.excludedHomes.isEmpty)
+
+        let withExcluded = CodexHomeSelection(activeHome: desktop, localHomes: [desktop, cli], excludedHomes: [third, desktop])
+        XCTAssertEqual(withExcluded.excludedHomes, [CodexPaths.canonical(third).path])
+        let roundTrip = try JSONDecoder().decode(CodexHomeSelection.self, from: JSONEncoder().encode(withExcluded)).validated()
+        XCTAssertEqual(roundTrip, withExcluded)
+
+        let discovered = CodexHomeDiscovery.discover(home: home, including: withExcluded.localHomes, excluding: withExcluded.excludedHomes)
+        XCTAssertFalse(discovered.contains { $0.path == CodexPaths.canonical(third).path })
+        XCTAssertTrue(discovered.contains { $0.path == CodexPaths.canonical(desktop).path })
+        XCTAssertTrue(discovered.contains { $0.path == CodexPaths.canonical(cli).path })
+    }
 }

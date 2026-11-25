@@ -67,6 +67,19 @@ struct CodexAccountSource {
         return CodexAccountContext.digest([accountID, user])
     }
 
+    /// Folder-independent key used strictly for pre-fetch multi-folder deduplication.
+    /// Does not alter `identityKey` or `scopeKey`, preserving existing cache and observation baselines.
+    var deduplicationKey: String? {
+        guard usesFileCredentials,
+              let accountID = tokens["account_id"] as? String, !accountID.isEmpty else { return nil }
+        let email = (claims["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sub = (claims["sub"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let user = (email?.isEmpty == false ? email : nil) ?? (sub?.isEmpty == false ? sub : nil) else {
+            return nil
+        }
+        return CodexAccountContext.digest([accountID, user])
+    }
+
     func context(account: [String: Any]?, limitID: String = "codex") -> CodexAccountContext {
         let email = account?["email"] as? String
         let localEmail = claims["email"] as? String

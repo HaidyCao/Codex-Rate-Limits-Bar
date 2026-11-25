@@ -131,4 +131,29 @@ final class CodexCreditEstimatorTests: XCTestCase {
         XCTAssertTrue(AppText.officialCreditsBalance(CreditsSnapshot(hasCredits: false, unlimited: false, balance: "-12.5")).contains("-12.5"))
         XCTAssertTrue(AppText.officialCreditsBalance(CreditsSnapshot(hasCredits: false, unlimited: false, balance: "invalid")).contains("--"))
     }
+
+    func testCompactRateLimitFreshnessOmitsHealthyRowsAndCombinesIssues() {
+        let ok = DataFreshness(status: .success, lastAttemptAtIso: nil, lastSuccessAtIso: "2026-11-24T09:00:00Z", dataAtIso: "2026-11-24T09:00:00Z", ageSeconds: 0, isStale: false, error: nil, nextRetryAtIso: nil)
+        let unavailable = DataFreshness(status: .unavailable, lastAttemptAtIso: nil, lastSuccessAtIso: nil, dataAtIso: nil, ageSeconds: nil, isStale: false, error: nil, nextRetryAtIso: nil)
+        let staleFailed = DataFreshness(status: .failed, lastAttemptAtIso: nil, lastSuccessAtIso: "2026-11-24T09:00:00Z", dataAtIso: "2026-11-24T09:00:00Z", ageSeconds: 601, isStale: true, error: "offline", nextRetryAtIso: nil)
+
+        XCTAssertNil(AppText.compactRateLimitFreshness(quota: ok, credits: ok))
+        XCTAssertEqual(
+            AppText.compactRateLimitFreshness(quota: unavailable, credits: ok),
+            AppText.freshnessSummary(unavailable, source: .quota)
+        )
+        XCTAssertEqual(
+            AppText.compactRateLimitFreshness(quota: ok, credits: staleFailed),
+            AppText.freshnessSummary(staleFailed, source: .credits)
+        )
+
+        let combinedSame = AppText.compactRateLimitFreshness(quota: staleFailed, credits: staleFailed)
+        XCTAssertNotNil(combinedSame)
+        XCTAssertTrue(combinedSame?.contains("\(AppText.refreshSourceName(.quota))/\(AppText.refreshSourceName(.credits))") == true)
+
+        let combinedMixed = AppText.compactRateLimitFreshness(quota: unavailable, credits: staleFailed)
+        XCTAssertNotNil(combinedMixed)
+        XCTAssertTrue(combinedMixed?.contains(AppText.refreshSourceName(.quota)) == true)
+        XCTAssertTrue(combinedMixed?.contains(AppText.refreshSourceName(.credits)) == true)
+    }
 }

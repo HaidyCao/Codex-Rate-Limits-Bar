@@ -27,6 +27,7 @@ public final class UsageRefreshController {
     private var stopped = false
     private var activeAlerts: [String: ActiveQuotaAlert] = [:]
     private var lastNotifiedFreshness: [RefreshSource: FreshnessMarker] = [:]
+    private var lastSecondaryIdentity = ""
 
     private struct FreshnessMarker: Equatable {
         let status: RefreshPhase
@@ -63,6 +64,7 @@ public final class UsageRefreshController {
         invalidateWork()
         services = replacement
         coordinator.setLocalHomeCount(replacement.localHomeCount)
+        lastSecondaryIdentity = replacement.secondaryIdentity()
         for ticket in coordinator.changeAccount(to: replacement.identity(), now: now()) {
             operations[ticket.id]?.cancel()
         }
@@ -76,6 +78,7 @@ public final class UsageRefreshController {
         self.services = services
         self.executor = executor
         self.now = now
+        self.lastSecondaryIdentity = services.secondaryIdentity()
         coordinator = RefreshCoordinator(accountIdentity: services.identity(), localHomeCount: services.localHomeCount)
     }
 
@@ -90,11 +93,11 @@ public final class UsageRefreshController {
 
     public func heartbeat() {
         guard !stopped else { return }
-        synchronizeAccount()
+        let secondaryChanged = synchronizeAccount()
         expireAlerts()
         let expired = coordinator.expire(now: now())
         for ticket in expired { operations[ticket.id]?.cancel() }
-        refreshOfficial(reason: .timer)
+        refreshOfficial(reason: secondaryChanged ? .recovery : .timer)
         refreshLocal(reason: .timer)
         if !expired.isEmpty || currentFreshnessMarkers(at: now()) != lastNotifiedFreshness {
             notifyChange()
@@ -131,13 +134,23 @@ public final class UsageRefreshController {
         }
     }
 
-    private func synchronizeAccount() {
+    @discardableResult
+    private func synchronizeAccount() -> Bool {
         let identity = services.identity()
-        guard identity != coordinator.accountIdentity else { return }
-        invalidateAlerts()
-        for ticket in coordinator.changeAccount(to: identity, now: now()) { operations[ticket.id]?.cancel() }
-        state = UsageRefreshState()
+        if identity != coordinator.accountIdentity {
+            invalidateAlerts()
+            lastSecondaryIdentity = services.secondaryIdentity()
+            for ticket in coordinator.changeAccount(to: identity, now: now()) { operations[ticket.id]?.cancel() }
+            state = UsageRefreshState()
+            notifyChange()
+            return false
+        }
+        let secondary = services.secondaryIdentity()
+        guard secondary != lastSecondaryIdentity else { return false }
+        lastSecondaryIdentity = secondary
+        state.additionalAccounts = []
         notifyChange()
+        return true
     }
 
     public func refreshOfficial(reason: RefreshReason = .manual) {
@@ -235,10 +248,32 @@ public final class UsageRefreshController {
             state.resetCredits = nil
         }
         state.accountContext = update.accountContext
+        state.primarySourceHomes = update.primarySourceHomes
+        state.planType = update.planType
         state.quotaSampleAt = update.sampledAt
         state.weeklyWindow = update.weekly
         state.credits = update.outcomes[.credits]?.phase == .unavailable ? nil : update.credits
         if update.outcomes[.resetCredits]?.phase != .failed { state.resetCredits = update.resetCredits }
+        let previousAdditional = Dictionary(uniqueKeysWithValues: state.additionalAccounts.map { ($0.codexHome, $0) })
+        state.additionalAccounts = update.additionalAccounts.map { item in
+            guard item.error != nil, item.weeklyWindow == nil, let retained = previousAdditional[item.codexHome] else {
+                return item
+            }
+            return AccountQuotaSnapshot(
+                codexHome: item.codexHome,
+                sourceHomes: item.sourceHomes,
+                isPrimary: false,
+                accountContext: retained.accountContext ?? item.accountContext,
+                planType: retained.planType ?? item.planType,
+                weeklyWindow: retained.weeklyWindow,
+                credits: retained.credits,
+                resetCredits: retained.resetCredits,
+                quotaFreshness: item.quotaFreshness,
+                creditsFreshness: item.creditsFreshness,
+                resetCreditsFreshness: item.resetCreditsFreshness,
+                error: item.error
+            )
+        }
         state.quotaForecast = monitor?.forecast
         state.quotaMonitorError = monitor?.persistenceError
         let alerts = monitor?.alerts ?? []
@@ -327,7 +362,7 @@ public final class UsageRefreshController {
         if !pending.isEmpty { onCancelQuotaAlerts?(pending) }
     }
 
-    public static func normalizedErrorText(_ error: Error) -> String {
+    public nonisolated static func normalizedErrorText(_ error: Error) -> String {
         error.localizedDescription.replacingOccurrences(of: "\t", with: " ")
             .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: "\n")

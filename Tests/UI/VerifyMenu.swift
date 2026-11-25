@@ -87,12 +87,29 @@ import Foundation
                                 "Confirmed zero balance became unavailable")
                 }
             }
-            let rate = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 220))
-            let reset = ResetCreditsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 90))
+            let rate = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 180))
             let usage = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 420))
-            rate.update(weekly: payload.selectedRateLimit?.weeklyWindow, forecast: nil,
-                        weeklyQuotaCost: local.weeklyQuotaCost, credits: payload.selectedRateLimit?.credits, freshness: freshness)
-            reset.update(payload.resetCredits, freshness: freshness.resetCredits)
+            let primaryAccount = AccountQuotaSnapshot(
+                codexHome: payload.accountContext?.codexHome ?? "",
+                sourceHomes: payload.accountContext.map { [$0.codexHome] } ?? [],
+                isPrimary: true,
+                accountContext: payload.accountContext,
+                weeklyWindow: payload.selectedRateLimit?.weeklyWindow,
+                credits: payload.selectedRateLimit?.credits,
+                resetCredits: payload.resetCredits,
+                quotaFreshness: freshness.quota,
+                creditsFreshness: freshness.credits,
+                resetCreditsFreshness: freshness.resetCredits,
+                error: freshness.quota.error
+            )
+            rate.update(AccountCardConfiguration(
+                account: primaryAccount,
+                showPrimaryBadge: false,
+                forecast: nil,
+                weeklyQuotaCost: local.weeklyQuotaCost,
+                localUsageStale: freshness.localUsage.isStale,
+                fullRefreshSnapshot: freshness
+            ))
             usage.update(local, freshness: freshness.localUsage)
             let localText = tooltips(usage)
             try require(localText.contains(AppText.pricingBasisDetails), "GUI lost valuation basis/scope: \(name)")
@@ -187,15 +204,57 @@ import Foundation
             }
             try require(tooltips(rate).contains(AppText.officialCreditsBalance(payload.selectedRateLimit?.credits)), "GUI balance differs from payload")
             try require(tooltips(rate).contains(AppText.freshnessDetails(freshness.quota, source: .quota)), "GUI lost quota freshness")
-            try require(tooltips(reset).contains(AppText.freshnessDetails(freshness.resetCredits, source: .resetCredits)), "GUI lost reset freshness")
-            let root = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: rate.frame.height + reset.frame.height + usage.frame.height))
-            usage.frame.origin = .zero
-            reset.frame.origin = NSPoint(x: 0, y: usage.frame.height)
-            rate.frame.origin = NSPoint(x: 0, y: usage.frame.height + reset.frame.height)
-            for view in [rate, reset, usage] { root.addSubview(view) }
+            try require(tooltips(rate).contains(AppText.freshnessDetails(freshness.resetCredits, source: .resetCredits)), "GUI lost reset freshness")
+            let root = NSView(frame: .zero)
+            let layoutStack = {
+                root.setFrameSize(NSSize(width: 440, height: rate.frame.height + usage.frame.height))
+                usage.frame.origin = .zero
+                rate.frame.origin = NSPoint(x: 0, y: usage.frame.height)
+            }
+            layoutStack()
+            for view in [rate, usage] { root.addSubview(view) }
             try render(root, name: name, output: output)
             scenarios += 1
             if name == "complete" {
+                // Multi-account stack render: grouped same-email (Pro + Team) + separate email + failed secondary.
+                func decodeJSON<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+                    try JSONDecoder().decode(type, from: Data(json.utf8))
+                }
+                let multiPrimary = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 220))
+                let multiSecond = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 120))
+                let multiThird = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 120))
+                let primaryCtx = try decodeJSON(CodexAccountContext.self, #"{"codexHome":"/Users/fixture/.codex","authenticationSource":"/Users/fixture/.codex/auth.json","accountKey":"key-a","accountLabel":"alice@work.com","limitID":"codex"}"#)
+                let teamCtx = try decodeJSON(CodexAccountContext.self, #"{"codexHome":"/Users/fixture/.codex-team","authenticationSource":"/Users/fixture/.codex-team/auth.json","accountKey":"key-a-team","accountLabel":"alice@work.com","limitID":"codex"}"#)
+                let secondCtx = try decodeJSON(CodexAccountContext.self, #"{"codexHome":"/Users/fixture/.codex-2","authenticationSource":"/Users/fixture/.codex-2/auth.json","accountKey":"key-b","accountLabel":"bob@personal.com","limitID":"codex"}"#)
+                let secondResetsAt = Int(Date().addingTimeInterval(2 * 86_400).timeIntervalSince1970)
+                let teamWindow = try decodeJSON(RateLimitWindow.self, #"{"usedPercent":12,"remainingPercent":88,"windowDurationMins":10080,"resetsAt":\#(secondResetsAt)}"#)
+                let secondWindow = try decodeJSON(RateLimitWindow.self, #"{"usedPercent":22,"remainingPercent":78,"windowDurationMins":10080,"resetsAt":\#(secondResetsAt)}"#)
+                let primaryCredits = try decodeJSON(CreditsSnapshot.self, #"{"hasCredits":true,"unlimited":false,"balance":"13981.53"}"#)
+                let secondCredits = try decodeJSON(CreditsSnapshot.self, #"{"hasCredits":true,"unlimited":false,"balance":"12.5"}"#)
+                let secondReset = try decodeJSON(ResetCreditsSnapshot.self, #"{"fetchedAtIso":"\#(payload.fetchedAtIso)","availableCount":1,"credits":[],"detailsAvailable":false}"#)
+                let failedFresh = RefreshCoordinator.oneShot([.quota: RefreshOutcome(.failed, error: "Token expired"), .credits: RefreshOutcome(.failed, error: "Token expired"), .resetCredits: RefreshOutcome(.failed, error: "Token expired")], attemptedAt: Date(), now: Date())
+                let alicePro = AccountQuotaSnapshot(codexHome: primaryCtx.codexHome, sourceHomes: [primaryCtx.codexHome, "/Users/fixture/.codex-cli"], isPrimary: true, accountContext: primaryCtx, planType: "pro", weeklyWindow: payload.selectedRateLimit?.weeklyWindow, credits: primaryCredits, resetCredits: payload.resetCredits, quotaFreshness: freshness.quota, creditsFreshness: freshness.credits, resetCreditsFreshness: freshness.resetCredits, error: nil)
+                let aliceTeam = AccountQuotaSnapshot(codexHome: teamCtx.codexHome, sourceHomes: [teamCtx.codexHome], isPrimary: false, accountContext: teamCtx, planType: "team", weeklyWindow: teamWindow, credits: secondCredits, resetCredits: secondReset, quotaFreshness: freshness.quota, creditsFreshness: freshness.credits, resetCreditsFreshness: freshness.resetCredits, error: nil)
+                let bobPersonal = AccountQuotaSnapshot(codexHome: secondCtx.codexHome, sourceHomes: [secondCtx.codexHome], isPrimary: false, accountContext: secondCtx, planType: "plus", weeklyWindow: secondWindow, credits: secondCredits, resetCredits: secondReset, quotaFreshness: freshness.quota, creditsFreshness: freshness.credits, resetCreditsFreshness: freshness.resetCredits, error: nil)
+                let brokenAccount = AccountQuotaSnapshot(codexHome: "/Users/fixture/.codex-3", sourceHomes: ["/Users/fixture/.codex-3"], isPrimary: false, accountContext: nil, planType: nil, weeklyWindow: nil, credits: nil, resetCredits: nil, quotaFreshness: failedFresh.quota, creditsFreshness: failedFresh.credits, resetCreditsFreshness: failedFresh.resetCredits, error: "Token expired")
+                let grouped = AccountQuotaDeduplicator.groupByEmail([alicePro, aliceTeam, bobPersonal, brokenAccount])
+                try require(grouped.count == 3 && grouped[0].accounts.count == 2, "Same-email workspaces did not group into one card")
+                multiPrimary.update(AccountCardConfiguration(
+                    group: grouped[0], showPrimaryBadge: true, forecast: nil, weeklyQuotaCost: local.weeklyQuotaCost, localUsageStale: false, fullRefreshSnapshot: freshness
+                ))
+                multiSecond.update(AccountCardConfiguration(
+                    group: grouped[1], showPrimaryBadge: true, forecast: nil, weeklyQuotaCost: nil, localUsageStale: false, fullRefreshSnapshot: nil
+                ))
+                multiThird.update(AccountCardConfiguration(
+                    group: grouped[2], showPrimaryBadge: true, forecast: nil, weeklyQuotaCost: nil, localUsageStale: false, fullRefreshSnapshot: nil
+                ))
+                let multiRoot = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: multiPrimary.frame.height + multiSecond.frame.height + multiThird.frame.height))
+                multiThird.frame.origin = .zero
+                multiSecond.frame.origin = NSPoint(x: 0, y: multiThird.frame.height)
+                multiPrimary.frame.origin = NSPoint(x: 0, y: multiThird.frame.height + multiSecond.frame.height)
+                for view in [multiPrimary, multiSecond, multiThird] { multiRoot.addSubview(view) }
+                try render(multiRoot, name: "multi-account", output: output)
+
                 // Replay the GUI's retained-data state after a failed refresh.
                 let at = Date()
                 var coordinator = RefreshCoordinator(accountIdentity: "fixture")
@@ -206,21 +265,58 @@ import Foundation
                     coordinator.complete(failed, outcomes: Dictionary(uniqueKeysWithValues: lane.sources.map { ($0, RefreshOutcome(.failed, error: "Fixture offline")) }), now: at)
                 }
                 let stale = coordinator.snapshot(now: at.addingTimeInterval(601))
-                rate.update(weekly: payload.selectedRateLimit?.weeklyWindow, forecast: nil, weeklyQuotaCost: nil,
-                            credits: payload.selectedRateLimit?.credits, freshness: stale)
-                reset.update(payload.resetCredits, freshness: stale.resetCredits)
+                rate.update(AccountCardConfiguration(
+                    account: AccountQuotaSnapshot(
+                        codexHome: payload.accountContext?.codexHome ?? "",
+                        sourceHomes: payload.accountContext.map { [$0.codexHome] } ?? [],
+                        isPrimary: true,
+                        accountContext: payload.accountContext,
+                        weeklyWindow: payload.selectedRateLimit?.weeklyWindow,
+                        credits: payload.selectedRateLimit?.credits,
+                        resetCredits: payload.resetCredits,
+                        quotaFreshness: stale.quota,
+                        creditsFreshness: stale.credits,
+                        resetCreditsFreshness: stale.resetCredits,
+                        error: stale.quota.error
+                    ),
+                    showPrimaryBadge: false,
+                    forecast: nil,
+                    weeklyQuotaCost: nil,
+                    localUsageStale: stale.localUsage.isStale,
+                    fullRefreshSnapshot: stale
+                ))
                 usage.update(local, freshness: stale.localUsage)
+                layoutStack()
                 try require(tooltips(rate).contains("Fixture offline") && tooltips(usage).contains("Fixture offline"), "Retained-data failure disappeared")
                 try render(root, name: "stale", output: output)
                 // Account clearing must accept nil data in every view.
                 let idle = RefreshCoordinator(accountIdentity: "new-account").snapshot(now: at)
-                rate.update(weekly: nil, forecast: nil, weeklyQuotaCost: nil, credits: nil, freshness: idle)
-                reset.update(nil, freshness: idle.resetCredits)
+                rate.update(AccountCardConfiguration(
+                    account: AccountQuotaSnapshot(
+                        codexHome: "",
+                        sourceHomes: [],
+                        isPrimary: true,
+                        accountContext: nil,
+                        weeklyWindow: nil,
+                        credits: nil,
+                        resetCredits: nil,
+                        quotaFreshness: idle.quota,
+                        creditsFreshness: idle.credits,
+                        resetCreditsFreshness: idle.resetCredits,
+                        error: nil
+                    ),
+                    showPrimaryBadge: false,
+                    forecast: nil,
+                    weeklyQuotaCost: nil,
+                    localUsageStale: idle.localUsage.isStale,
+                    fullRefreshSnapshot: idle
+                ))
                 usage.update(nil, freshness: idle.localUsage)
+                layoutStack()
                 try require(!tooltips(usage).contains(local.display?.estimatedCreditsLabel ?? "nonexistent"), "Old account amount survived clearing")
                 try require(!tooltips(rate).contains("12.5"), "Old account balance survived clearing")
                 try render(root, name: "cleared", output: output)
-                scenarios += 2
+                scenarios += 3
             }
         }
         try verifyCodexHomes(output: output)
@@ -297,6 +393,22 @@ import Foundation
         cancelView.onCancel = { cancelled = true }
         checkbox(AppText.cancelFolderSelection, in: cancelView)?.performClick(nil)
         try require(cancelled, "Cancelling folder selection failed")
+
+        // Verify removing a non-active folder persists exclusion and can be restored.
+        let removeView = CodexHomesView(selection: initial, home: home)
+        let thirdPath = CodexHomeDiscovery.candidate(home.appendingPathComponent(".codex-3")).path
+        removeView.removeCandidate(path: thirdPath)
+        try require(removeView.candidateCount == 3 && removeView.removedPaths.contains(thirdPath), "Removing a folder did not hide it")
+        removeView.reloadCandidates()
+        try require(removeView.candidateCount == 3, "Rescan resurrected a removed folder")
+        var savedWithExclusion: CodexHomeSelection?
+        removeView.onApply = { selection in try CodexHomePreferences.save(selection, defaults: defaults); savedWithExclusion = selection }
+        removeView.applySelection()
+        try require(savedWithExclusion?.excludedHomes.contains(thirdPath) == true
+                    && CodexHomePreferences.load(defaults: defaults, home: home).excludedHomes.contains(thirdPath),
+                    "Excluded folder was not persisted")
+        removeView.restoreRemovedFolders()
+        try require(removeView.candidateCount == 4 && removeView.removedPaths.isEmpty, "Restoring removed folders failed")
     }
 
     @MainActor private static func tooltips(_ view: NSView) -> String {

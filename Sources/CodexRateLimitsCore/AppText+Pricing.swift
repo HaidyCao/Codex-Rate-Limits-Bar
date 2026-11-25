@@ -10,27 +10,72 @@ extension AppText {
         }
     }
 
-    public static func freshnessSummary(_ value: DataFreshness?, source: RefreshSource) -> String {
-        let phase: String
-        switch value?.status ?? .idle {
-        case .idle: phase = localized(en: "not updated", zhHans: "尚未更新", zhHant: "尚未更新", ja: "未更新", ko: "업데이트 전")
-        case .refreshing: phase = localized(en: "refreshing", zhHans: "刷新中", zhHant: "重新整理中", ja: "更新中", ko: "새로 고침 중")
-        case .success: phase = localized(en: "updated", zhHans: "已更新", zhHant: "已更新", ja: "更新済み", ko: "업데이트됨")
-        case .partial: phase = localized(en: "partial", zhHans: "部分成功", zhHant: "部分成功", ja: "一部成功", ko: "일부 성공")
-        case .failed: phase = localized(en: "refresh failed", zhHans: "刷新失败", zhHant: "重新整理失敗", ja: "更新失敗", ko: "새로 고침 실패")
-        case .unavailable: phase = localized(en: "not returned", zhHans: "未返回数据", zhHant: "未傳回資料", ja: "データなし", ko: "데이터 없음")
-        case .stale: phase = localized(en: "stale data", zhHans: "数据已过期", zhHant: "資料已過期", ja: "期限切れ", ko: "데이터 만료")
+    private static func freshnessPhase(_ status: RefreshPhase) -> String {
+        switch status {
+        case .idle: return localized(en: "not updated", zhHans: "尚未更新", zhHant: "尚未更新", ja: "未更新", ko: "업데이트 전")
+        case .refreshing: return localized(en: "refreshing", zhHans: "刷新中", zhHant: "重新整理中", ja: "更新中", ko: "새로 고침 중")
+        case .success: return localized(en: "updated", zhHans: "已更新", zhHant: "已更新", ja: "更新済み", ko: "업데이트됨")
+        case .partial: return localized(en: "partial", zhHans: "部分成功", zhHant: "部分成功", ja: "一部成功", ko: "일부 성공")
+        case .failed: return localized(en: "refresh failed", zhHans: "刷新失败", zhHant: "重新整理失敗", ja: "更新失敗", ko: "새로 고침 실패")
+        case .unavailable: return localized(en: "not returned", zhHans: "未返回数据", zhHant: "未傳回資料", ja: "データなし", ko: "데이터 없음")
+        case .stale: return localized(en: "stale data", zhHans: "数据已过期", zhHant: "資料已過期", ja: "期限切れ", ko: "데이터 만료")
         }
-        let stale = value?.isStale == true && value?.status != .stale
+    }
+
+    private static func freshnessStaleSuffix(_ value: DataFreshness?) -> String {
+        value?.isStale == true && value?.status != .stale
             ? localized(en: " · stale", zhHans: " · 已过期", zhHant: " · 已過期", ja: " · 期限切れ", ko: " · 만료됨") : ""
+    }
+
+    private static func freshnessTimestampLabel(_ value: DataFreshness?) -> String? {
         let timestamp = value?.dataAtIso ?? value?.lastSuccessAtIso
-        let label = timestamp.flatMap(RefreshOutcome.date).map { date -> String in
+        return timestamp.flatMap(RefreshOutcome.date).map { date -> String in
             let formatter = DateFormatter()
             formatter.dateStyle = Calendar.autoupdatingCurrent.isDateInToday(date) ? .none : .short
             formatter.timeStyle = .medium
             return formatter.string(from: date)
         }
+    }
+
+    public static func freshnessSummary(_ value: DataFreshness?, source: RefreshSource) -> String {
+        let phase = freshnessPhase(value?.status ?? .idle)
+        let stale = freshnessStaleSuffix(value)
+        let label = freshnessTimestampLabel(value)
         return "\(refreshSourceName(source)) · \(phase)\(stale)" + (label.map { " · \($0)" } ?? "")
+    }
+
+    public static func compactRateLimitFreshness(
+        quota: DataFreshness?,
+        credits: DataFreshness?,
+        resetCredits: DataFreshness? = nil
+    ) -> String? {
+        let quotaHealthy = quota?.status == .success && quota?.isStale != true
+        let creditsHealthy = credits?.status == .success && credits?.isStale != true
+        let resetHealthy: Bool = {
+            guard let resetCredits else { return true }
+            if resetCredits.isStale { return false }
+            return resetCredits.status == .success || (resetCredits.status == .partial && resetCredits.error == nil)
+        }()
+        if quotaHealthy && creditsHealthy && resetHealthy {
+            return nil
+        }
+        var abnormal: [(RefreshSource, DataFreshness?)] = []
+        if !quotaHealthy { abnormal.append((.quota, quota)) }
+        if !creditsHealthy { abnormal.append((.credits, credits)) }
+        if !resetHealthy { abnormal.append((.resetCredits, resetCredits)) }
+        if abnormal.count == 1 {
+            return freshnessSummary(abnormal[0].1, source: abnormal[0].0)
+        }
+        let statuses = abnormal.map { $0.1?.status ?? .idle }
+        let staleSuffixes = abnormal.map { freshnessStaleSuffix($0.1) }
+        if Set(statuses).count == 1 && Set(staleSuffixes).count == 1 {
+            let combinedSource = abnormal.map { refreshSourceName($0.0) }.joined(separator: "/")
+            let label = abnormal.compactMap { freshnessTimestampLabel($0.1) }.first
+            return "\(combinedSource) · \(freshnessPhase(statuses[0]))\(staleSuffixes[0])" + (label.map { " · \($0)" } ?? "")
+        }
+        return abnormal.map { source, value in
+            "\(refreshSourceName(source)) · \(freshnessPhase(value?.status ?? .idle))\(freshnessStaleSuffix(value))"
+        }.joined(separator: " · ")
     }
 
     public static func freshnessDetails(_ value: DataFreshness?, source: RefreshSource) -> String {

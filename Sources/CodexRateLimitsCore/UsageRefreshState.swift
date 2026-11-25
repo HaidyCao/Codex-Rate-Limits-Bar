@@ -1,12 +1,16 @@
 import Foundation
 
-/// Retained values belong to one account context. Only the controller mutates them.
+/// Retained values belong to the active account context plus deduplicated checked accounts.
+/// Only the controller mutates this state.
 public struct UsageRefreshState: Sendable {
     public internal(set) var accountContext: CodexAccountContext?
+    public internal(set) var primarySourceHomes: [String] = []
+    public internal(set) var planType: String?
     public internal(set) var weeklyWindow: RateLimitWindow?
     public internal(set) var quotaSampleAt: Date?
     public internal(set) var credits: CreditsSnapshot?
     public internal(set) var resetCredits: ResetCreditsSnapshot?
+    public internal(set) var additionalAccounts: [AccountQuotaSnapshot] = []
     public internal(set) var localUsage: LocalUsageSnapshot?
     public internal(set) var quotaForecast: QuotaForecast?
     public internal(set) var quotaMonitorError: String?
@@ -19,5 +23,29 @@ public struct UsageRefreshState: Sendable {
         guard let resetDate = weeklyWindow?.resetDate, let estimate = localUsage?.weeklyQuotaCost,
               let scope = accountContext?.scopeKey, estimate.accountScopeKey == scope else { return nil }
         return estimate.windowEndIso == SharedFormatters.iso8601String(from: resetDate) ? estimate : nil
+    }
+
+    public func allAccounts(primaryFreshness: RefreshSnapshot) -> [AccountQuotaSnapshot] {
+        let primaryHome = accountContext?.codexHome ?? primarySourceHomes.first ?? ""
+        let homes = primarySourceHomes.isEmpty ? (primaryHome.isEmpty ? [] : [primaryHome]) : primarySourceHomes
+        let primary = AccountQuotaSnapshot(
+            codexHome: primaryHome,
+            sourceHomes: homes,
+            isPrimary: true,
+            accountContext: accountContext,
+            planType: planType,
+            weeklyWindow: weeklyWindow,
+            credits: credits,
+            resetCredits: resetCredits,
+            quotaFreshness: primaryFreshness.quota,
+            creditsFreshness: primaryFreshness.credits,
+            resetCreditsFreshness: primaryFreshness.resetCredits,
+            error: primaryFreshness.quota.error
+        )
+        return [primary] + additionalAccounts
+    }
+
+    public func accountGroups(primaryFreshness: RefreshSnapshot) -> [AccountQuotaGroup] {
+        AccountQuotaDeduplicator.groupByEmail(allAccounts(primaryFreshness: primaryFreshness))
     }
 }

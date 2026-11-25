@@ -19,10 +19,29 @@ public struct CodexHomeCandidate: Equatable, Sendable {
 public struct CodexHomeSelection: Codable, Equatable, Sendable {
     public let activeHome: String
     public let localHomes: [String]
+    public let excludedHomes: [String]
 
-    public init(activeHome: URL, localHomes: [URL]) {
-        self.activeHome = CodexPaths.canonical(activeHome).path
-        self.localHomes = Array(Set((localHomes + [activeHome]).map { CodexPaths.canonical($0).path })).sorted()
+    enum CodingKeys: String, CodingKey {
+        case activeHome
+        case localHomes
+        case excludedHomes
+    }
+
+    public init(activeHome: URL, localHomes: [URL], excludedHomes: [URL] = []) {
+        let canonicalActive = CodexPaths.canonical(activeHome).path
+        let canonicalLocal = Array(Set((localHomes + [activeHome]).map { CodexPaths.canonical($0).path })).sorted()
+        let activeAndLocal = Set(canonicalLocal)
+        self.activeHome = canonicalActive
+        self.localHomes = canonicalLocal
+        self.excludedHomes = Array(Set(excludedHomes.map { CodexPaths.canonical($0).path })
+            .subtracting(activeAndLocal)).sorted()
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        activeHome = try container.decode(String.self, forKey: .activeHome)
+        localHomes = try container.decode([String].self, forKey: .localHomes)
+        excludedHomes = try container.decodeIfPresent([String].self, forKey: .excludedHomes) ?? []
     }
 
     public static func initial(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self {
@@ -48,26 +67,67 @@ public struct CodexHomeSelection: Codable, Equatable, Sendable {
         return result
     }
 
+    public func environment(forHome homePath: String, overriding base: [String: String]) -> [String: String] {
+        var result = base
+        result["CODEX_HOME"] = CodexPaths.canonical(URL(fileURLWithPath: homePath)).path
+        result.removeValue(forKey: "CODEX_SESSIONS_DIR")
+        return result
+    }
+
     public var identity: String { CodexAccountContext.digest([activeHome] + localHomes) }
 
     public func validated() throws -> Self {
-        guard activeHome.hasPrefix("/"), localHomes.allSatisfy({ $0.hasPrefix("/") }) else {
+        guard activeHome.hasPrefix("/"),
+              localHomes.allSatisfy({ $0.hasPrefix("/") }),
+              excludedHomes.allSatisfy({ $0.hasPrefix("/") }) else {
             throw RuntimeError("Codex home paths must be absolute.")
         }
-        return Self(activeHome: URL(fileURLWithPath: activeHome), localHomes: localHomes.map { URL(fileURLWithPath: $0) })
+        return Self(
+            activeHome: URL(fileURLWithPath: activeHome),
+            localHomes: localHomes.map { URL(fileURLWithPath: $0) },
+            excludedHomes: excludedHomes.map { URL(fileURLWithPath: $0) }
+        )
     }
 }
 
 public enum CodexHomeDiscovery {
-    /// One directory level only. Inspect marker existence, never credential contents.
-    public static func discover(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                                including paths: [String] = []) -> [CodexHomeCandidate] {
+    /// Paths that would be auto-discovered directly under `home` without explicit overrides.
+    public static func autoDiscoveredPaths(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Set<String> {
         let manager = FileManager.default
         let defaultHome = home.appendingPathComponent(".codex")
         let children = (try? manager.contentsOfDirectory(at: home, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        var urls = [defaultHome] + paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        var paths: Set<String> = [CodexPaths.canonical(defaultHome).path]
         for child in children {
             let value = candidate(child)
+            if value.isAvailable && (value.hasConfiguration && (value.hasAuthentication || value.hasSessions)
+                || child.lastPathComponent.lowercased().contains("codex")
+                && (value.hasAuthentication || value.hasConfiguration || value.hasSessions)) {
+                paths.insert(value.path)
+            }
+        }
+        return paths
+    }
+
+    /// One directory level only. Inspect marker existence, never credential contents.
+    public static func discover(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                including paths: [String] = [],
+                                excluding excludedPaths: [String] = []) -> [CodexHomeCandidate] {
+        let manager = FileManager.default
+        let defaultHome = home.appendingPathComponent(".codex")
+        let children = (try? manager.contentsOfDirectory(at: home, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        let includedCanonical = Set(paths.filter { $0.hasPrefix("/") }.map { CodexPaths.canonical(URL(fileURLWithPath: $0)).path })
+        let excludedCanonical = Set(excludedPaths.filter { $0.hasPrefix("/") }.map { CodexPaths.canonical(URL(fileURLWithPath: $0)).path })
+            .subtracting(includedCanonical)
+
+        var urls: [URL] = []
+        let preferred = CodexPaths.canonical(defaultHome).path
+        if !excludedCanonical.contains(preferred) {
+            urls.append(defaultHome)
+        }
+        urls += paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        for child in children {
+            let value = candidate(child)
+            if excludedCanonical.contains(value.path) { continue }
             if value.isAvailable && (value.hasConfiguration && (value.hasAuthentication || value.hasSessions)
                 || child.lastPathComponent.lowercased().contains("codex")
                 && (value.hasAuthentication || value.hasConfiguration || value.hasSessions)) {
@@ -75,7 +135,6 @@ public enum CodexHomeDiscovery {
             }
         }
         var seen = Set<String>()
-        let preferred = CodexPaths.canonical(defaultHome).path
         return urls.map(candidate).filter { seen.insert($0.path).inserted }.sorted {
             if $0.path == preferred { return $1.path != preferred }
             if $1.path == preferred { return false }

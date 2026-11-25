@@ -14,11 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var homesWindow: CodexHomesWindow?
     private lazy var refreshEvents = RefreshEventMonitor(controller: refreshController)
     private let menu = NSMenu()
-    private let accountItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let rateLimitsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let rateLimitsView = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 220))
-    private let resetCreditsItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let resetCreditsView = ResetCreditsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 86))
+    private var accountCardItems: [NSMenuItem] = []
+    private var accountCardViews: [RateLimitsMenuView] = []
     private let localUsagePanelItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let localUsagePanelView = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 420))
     private let errorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -28,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var currentNotificationError: String?
     private var lastLoggedErrorDetails: String?
     private var isMenuOpen = false
-    private var lastRateStatusKey: StatusBarImageKey?
+    private var lastRateStatusKey: RateStatusImageKey?
     private var lastLocalStatusKey: StatusBarImageKey?
 
     private struct StatusBarImageKey: Equatable {
@@ -37,6 +34,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let centerBottom: Bool
         let fontSize: CGFloat
         let alpha: CGFloat
+    }
+
+    private struct MultiAccountColumn: Equatable {
+        let tag: String
+        let percentText: String
+        let dimmed: Bool
+        let isPrimary: Bool
+    }
+
+    private enum RateStatusImageKey: Equatable {
+        case single(StatusBarImageKey)
+        case multi(columns: [MultiAccountColumn], overflowCount: Int)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -77,12 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func setupMenu() {
         menu.delegate = self
-        rateLimitsItem.isEnabled = false
-        resetCreditsItem.isEnabled = false
         localUsagePanelItem.isEnabled = false
         errorItem.isEnabled = false
-        rateLimitsItem.view = rateLimitsView
-        resetCreditsItem.view = resetCreditsView
         localUsagePanelItem.view = localUsagePanelView
         errorItem.isHidden = true
         preferencesItem.view = preferencesView
@@ -98,11 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         preferencesView.updateLocalUsageStatusItem(visible: StatusItemPreferences.isLocalUsageStatusItemVisible)
         preferencesView.updateQuotaAlerts(enabled: QuotaAlertPreferences.isEnabled)
 
-        accountItem.isEnabled = false
-        accountItem.title = AppText.accountSource(nil)
-        menu.addItem(accountItem)
-        menu.addItem(rateLimitsItem)
-        menu.addItem(resetCreditsItem)
+        syncAccountCardItems(count: 1)
         menu.addItem(.separator())
         menu.addItem(localUsagePanelItem)
         menu.addItem(.separator())
@@ -125,6 +126,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let quitItem = NSMenuItem(title: AppText.quit, action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+    }
+
+    private func syncAccountCardItems(count: Int) {
+        let target = max(1, count)
+        while accountCardItems.count < target {
+            let empty = AccountCardConfiguration.empty()
+            let view = RateLimitsMenuView(
+                frame: NSRect(x: 0, y: 0, width: 440, height: RateLimitsMenuView.height(for: empty))
+            )
+            let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            item.view = view
+            let insertIndex = accountCardItems.count
+            menu.insertItem(item, at: insertIndex)
+            accountCardItems.append(item)
+            accountCardViews.append(view)
+        }
+        while accountCardItems.count > target {
+            let item = accountCardItems.removeLast()
+            accountCardViews.removeLast()
+            menu.removeItem(item)
+        }
     }
 
     @objc private func refreshFromMenu() { refreshController.refresh() }
@@ -310,17 +333,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func renderRefreshState() {
         let state = refreshController.state
         let freshness = refreshController.freshness
+        let accounts = state.allAccounts(primaryFreshness: freshness)
         let quotaOld = freshness.quota.isStale || freshness.quota.error != nil
         let localOld = freshness.localUsage.isStale || freshness.localUsage.error != nil
 
-        let rateTop = state.weeklyRemaining.map { "W \($0)%" } ?? "W --"
-        let rateReset = state.weeklyWindow?.resetDate.map(AppText.statusBarResetDate)
-        let rateAlpha: CGFloat = quotaOld ? 0.55 : 1
-        let rateKey = StatusBarImageKey(top: rateTop, bottom: rateReset, centerBottom: rateReset != nil, fontSize: 10, alpha: rateAlpha)
-        if rateKey != lastRateStatusKey {
-            lastRateStatusKey = rateKey
-            updateStatusImage(rateTop, reset: rateReset)
-            statusItem.button?.alphaValue = rateAlpha
+        if accounts.count <= 1 {
+            let rateTop = state.weeklyRemaining.map { "W \($0)%" } ?? "W --"
+            let rateReset = state.weeklyWindow?.resetDate.map(AppText.statusBarResetDate)
+            let rateAlpha: CGFloat = quotaOld ? 0.55 : 1
+            let rateKey = RateStatusImageKey.single(
+                StatusBarImageKey(top: rateTop, bottom: rateReset, centerBottom: rateReset != nil, fontSize: 10, alpha: rateAlpha)
+            )
+            if rateKey != lastRateStatusKey {
+                lastRateStatusKey = rateKey
+                updateStatusImage(rateTop, reset: rateReset)
+                statusItem.button?.alphaValue = rateAlpha
+            }
+        } else {
+            let tags = AccountTagFormatter.statusBarTags(for: accounts)
+            let maxVisible = 3
+            let visibleAccounts = accounts.prefix(maxVisible)
+            let columns: [MultiAccountColumn] = visibleAccounts.enumerated().map { index, account in
+                let dimmed = account.quotaFreshness?.isStale == true || account.quotaFreshness?.error != nil
+                return MultiAccountColumn(
+                    tag: tags[index],
+                    percentText: account.weeklyRemaining.map { "\($0)%" } ?? "--",
+                    dimmed: dimmed,
+                    isPrimary: account.isPrimary
+                )
+            }
+            let overflow = max(0, accounts.count - maxVisible)
+            let rateKey = RateStatusImageKey.multi(columns: columns, overflowCount: overflow)
+            if rateKey != lastRateStatusKey {
+                lastRateStatusKey = rateKey
+                statusItem.button?.contentTintColor = nil
+                statusItem.button?.image = makeMultiAccountStatusImage(columns: columns, overflowCount: overflow)
+                statusItem.button?.alphaValue = 1
+            }
         }
 
         let consumption = state.localUsage?.display?.consumptionLabel ?? AppText.consumption(nil)
@@ -335,13 +384,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         let forecast = quotaOld ? nil : state.quotaForecast
         let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
-        let rateTooltip = AppText.rateLimitTooltip(
-            weekly: state.weeklyRemaining.map { "\($0)%" } ?? "--", resetCount: state.resetAvailableCount,
-            forecast: forecast, weeklyQuotaCost: cost) + "\n" + AppText.officialCreditsBalance(state.credits)
-            + "\n" + AppText.refreshDetails(freshness)
+        var rateTooltipParts = [
+            AppText.rateLimitTooltip(
+                weekly: state.weeklyRemaining.map { "\($0)%" } ?? "--",
+                resetCount: state.resetAvailableCount,
+                forecast: forecast,
+                weeklyQuotaCost: cost
+            ),
+            AppText.officialCreditsBalance(state.credits),
+        ]
+        if accounts.count > 1 {
+            let extraSummaries = accounts.dropFirst().map { account -> String in
+                let title = AccountTagFormatter.displayTitle(for: account)
+                let pct = account.weeklyRemaining.map { "\($0)%" } ?? "--"
+                let reset = account.weeklyWindow?.resetDate.map { AppText.resetDisplay($0, includeDate: true) }
+                let balance = AppText.officialCreditsBalance(account.credits)
+                let resets = account.resetCredits?.display?.summaryLabel ?? AppText.availableCount(account.resetAvailableCount)
+                return [title, pct, reset, balance, resets].compactMap { $0 }.joined(separator: " · ")
+            }
+            rateTooltipParts += extraSummaries
+        }
+        rateTooltipParts.append(AppText.refreshDetails(freshness))
+        let rateTooltip = rateTooltipParts.joined(separator: "\n")
         if statusItem.button?.toolTip != rateTooltip {
             statusItem.button?.toolTip = rateTooltip
         }
+
         let localTooltip = [state.localUsage?.display?.estimatedCostLabel,
             state.localUsage?.display?.estimatedCreditsLabel, state.localUsage?.display?.pricingCoverageLabel,
             AppText.unpricedUsageDetails(state.localUsage?.unpricedUsage), AppText.pricingDetails(state.localUsage?.pricing),
@@ -351,21 +419,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             tokenStatusItem.button?.toolTip = localTooltip
         }
 
+        let groups = state.accountGroups(primaryFreshness: freshness)
         if isMenuOpen {
             renderMenuCards(state: state, freshness: freshness)
+        } else {
+            syncAccountCardItems(count: groups.count)
         }
         updateCombinedError()
     }
 
     private func renderMenuCards(state: UsageRefreshState, freshness: RefreshSnapshot) {
+        let accounts = state.allAccounts(primaryFreshness: freshness)
+        let groups = state.accountGroups(primaryFreshness: freshness)
         let quotaOld = freshness.quota.isStale || freshness.quota.error != nil
         let localOld = freshness.localUsage.isStale || freshness.localUsage.error != nil
         let forecast = quotaOld ? nil : state.quotaForecast
         let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
-        accountItem.title = AppText.accountSource(state.accountContext)
-        accountItem.toolTip = AppText.accountSourceDetail(state.accountContext)
-        rateLimitsView.update(weekly: state.weeklyWindow, forecast: forecast, weeklyQuotaCost: cost, credits: state.credits, freshness: freshness)
-        resetCreditsView.update(state.resetCredits, freshness: freshness.resetCredits)
+        let showPrimaryBadge = accounts.count > 1
+
+        syncAccountCardItems(count: groups.count)
+        for (index, group) in groups.enumerated() {
+            let configuration = AccountCardConfiguration(
+                group: group,
+                showPrimaryBadge: showPrimaryBadge,
+                forecast: group.isPrimaryGroup ? forecast : nil,
+                weeklyQuotaCost: group.isPrimaryGroup ? cost : nil,
+                localUsageStale: group.isPrimaryGroup ? localOld : false,
+                fullRefreshSnapshot: group.isPrimaryGroup ? freshness : nil
+            )
+            accountCardViews[index].update(configuration)
+        }
         localUsagePanelView.update(state.localUsage, freshness: freshness.localUsage)
     }
 
@@ -374,6 +457,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let freshness = refreshController.freshness
         var details = RefreshSource.allCases.compactMap { source in
             freshness[source].error.map { "\(AppText.refreshSourceName(source)): \($0)" }
+        }
+        for account in state.additionalAccounts {
+            if let error = account.error, !error.isEmpty {
+                details.append("\(AccountTagFormatter.displayTitle(for: account)): \(error)")
+            }
         }
         if let error = currentAutoLaunchError { details.append("\(AppText.autoLaunchFailure): \(error)") }
         if let persistence = state.localUsage?.persistence, persistence.status == .pending {
@@ -485,6 +573,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     NSString(string: line.title).draw(in: titleRect.offsetBy(dx: 0, dy: y), withAttributes: titleAttributes)
                     NSString(string: line.value).draw(in: valueRect.offsetBy(dx: 0, dy: y), withAttributes: valueAttributes)
                 }
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private func makeMultiAccountStatusImage(columns: [MultiAccountColumn], overflowCount: Int) -> NSImage {
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        centered.lineBreakMode = .byClipping
+
+        let tagFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        let overflowFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+
+        let columnWidths: [CGFloat] = columns.map { column in
+            let tagW = ceil(NSString(string: column.tag).size(withAttributes: [.font: tagFont]).width)
+            let valW = ceil(NSString(string: column.percentText).size(withAttributes: [.font: valueFont]).width)
+            return max(30, max(tagW, valW) + 6)
+        }
+        let overflowText = overflowCount > 0 ? "+\(overflowCount)" : nil
+        let overflowWidth: CGFloat = overflowText.map {
+            max(18, ceil(NSString(string: $0).size(withAttributes: [.font: overflowFont]).width) + 6)
+        } ?? 0
+
+        let dividerSpacing: CGFloat = 5
+        let horizontalPadding: CGFloat = 4
+        let totalSegments = columns.count + (overflowText != nil ? 1 : 0)
+        let totalWidth = horizontalPadding * 2
+            + columnWidths.reduce(0, +)
+            + overflowWidth
+            + CGFloat(max(0, totalSegments - 1)) * dividerSpacing
+
+        let size = NSSize(width: totalWidth, height: 28)
+        let image = NSImage(size: size, flipped: false) { _ in
+            var x = horizontalPadding
+            for (index, column) in columns.enumerated() {
+                let width = columnWidths[index]
+                let alpha: CGFloat = column.dimmed ? 0.45 : 1.0
+                let tagColor = NSColor.black.withAlphaComponent(column.isPrimary ? alpha * 0.92 : alpha * 0.68)
+                let valueColor = NSColor.black.withAlphaComponent(alpha)
+
+                NSString(string: column.tag).draw(
+                    in: NSRect(x: x, y: 14.5, width: width, height: 11),
+                    withAttributes: [.font: tagFont, .foregroundColor: tagColor, .paragraphStyle: centered]
+                )
+                NSString(string: column.percentText).draw(
+                    in: NSRect(x: x, y: 3.0, width: width, height: 12),
+                    withAttributes: [.font: valueFont, .foregroundColor: valueColor, .paragraphStyle: centered]
+                )
+                if column.isPrimary {
+                    let barWidth = min(14, width - 10)
+                    let indicator = NSBezierPath(
+                        roundedRect: NSRect(x: x + (width - barWidth) / 2, y: 0.75, width: barWidth, height: 1.5),
+                        xRadius: 0.75,
+                        yRadius: 0.75
+                    )
+                    valueColor.setFill()
+                    indicator.fill()
+                }
+                x += width
+                let hasNext = index < columns.count - 1 || overflowText != nil
+                if hasNext {
+                    let dividerX = x + dividerSpacing / 2
+                    let divider = NSBezierPath()
+                    divider.move(to: NSPoint(x: dividerX, y: 5))
+                    divider.line(to: NSPoint(x: dividerX, y: 23))
+                    divider.lineWidth = 0.75
+                    NSColor.black.withAlphaComponent(0.30).setStroke()
+                    divider.stroke()
+                    x += dividerSpacing
+                }
+            }
+            if let overflowText {
+                NSString(string: overflowText).draw(
+                    in: NSRect(x: x, y: 8.5, width: overflowWidth, height: 12),
+                    withAttributes: [.font: overflowFont, .foregroundColor: NSColor.black.withAlphaComponent(0.75), .paragraphStyle: centered]
+                )
             }
             return true
         }

@@ -21,21 +21,60 @@ extension AppText {
 
     public static var localUsageFolders: String {
         localized(
-            en: "Folders included in local daily usage",
-            zhHans: "计入本机日统计的目录",
-            zhHant: "計入本機日統計的目錄",
-            ja: "本日のローカル統計に含めるフォルダ",
-            ko: "로컬 일일 통계에 포함할 폴더"
+            en: "Folders included in quotas and local daily usage",
+            zhHans: "计入额度展示与本机日统计的目录",
+            zhHant: "計入額度顯示與本機日統計的目錄",
+            ja: "上限表示と本日のローカル統計に含めるフォルダ",
+            ko: "한도 표시 및 로컬 일일 통계에 포함할 폴더"
         )
     }
 
     public static var codexHomeScope: String {
         localized(
-            en: "Official limits and weekly observations follow the selected account. Daily usage combines the checked folders.",
-            zhHans: "官方额度与周观察跟随所选账户目录；本机日统计汇总勾选的目录。",
-            zhHant: "官方額度與週觀察跟隨所選帳戶目錄；本機日統計彙總勾選的目錄。",
-            ja: "公式上限と週間観測は選択したアカウントに従います。本日の統計はチェックしたフォルダを合計します。",
-            ko: "공식 한도와 주간 관측은 선택한 계정을 따릅니다. 일일 통계는 체크한 폴더를 합산합니다."
+            en: "Weekly valuation and quota alerts follow the primary account. Checked folders combine daily usage and show deduplicated account quotas.",
+            zhHans: "周估值观察与额度预警跟随主账户目录；勾选的目录汇总本机日统计，并去重展示各账户额度。",
+            zhHant: "週估值觀察與額度預警跟隨主帳戶目錄；勾選的目錄彙總本機日統計，並去重顯示各帳戶額度。",
+            ja: "週間推定と上限アラートは主アカウントに従います。チェックしたフォルダは本日の統計を合計し、各アカウントの上限を重複排除して表示します。",
+            ko: "주간 추정과 한도 경고는 기본 계정을 따릅니다. 체크한 폴더는 일일 통계를 합산하고 각 계정 한도를 중복 제거해 표시합니다."
+        )
+    }
+
+    public static var removeCodexFolder: String {
+        localized(en: "Remove", zhHans: "移除", zhHant: "移除", ja: "削除", ko: "제거")
+    }
+
+    public static var removeCodexFolderTooltip: String {
+        localized(
+            en: "Remove this folder from the list without deleting files on disk.",
+            zhHans: "仅从配置列表中移除此目录，不会删除磁盘上的文件。",
+            zhHant: "僅從設定列表中移除此目錄，不會刪除磁碟上的檔案。",
+            ja: "リストからフォルダを除外します（ディスク上のファイルは削除しません）。",
+            ko: "디스크의 파일을 삭제하지 않고 목록에서만 폴더를 제거합니다."
+        )
+    }
+
+    public static func restoreRemovedFolders(count: Int) -> String {
+        localized(
+            en: "Restore Removed (\(count))",
+            zhHans: "恢复已移除 (\(count))",
+            zhHant: "還原已移除 (\(count))",
+            ja: "除外を復元 (\(count))",
+            ko: "제거됨 복원 (\(count))"
+        )
+    }
+
+    public static var primaryAccountBadge: String {
+        localized(en: "Primary", zhHans: "主账户", zhHant: "主帳戶", ja: "メイン", ko: "기본")
+    }
+
+    public static func mergedFoldersTooltip(_ displayPaths: [String]) -> String {
+        let joined = displayPaths.joined(separator: ", ")
+        return localized(
+            en: "Folders: \(joined)",
+            zhHans: "关联目录：\(joined)",
+            zhHant: "關聯目錄：\(joined)",
+            ja: "フォルダ：\(joined)",
+            ko: "폴더: \(joined)"
         )
     }
 
