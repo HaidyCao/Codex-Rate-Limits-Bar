@@ -62,6 +62,21 @@ final class LocalUsageScanner: @unchecked Sendable {
     func snapshot(weeklyWindow: RateLimitWindow? = nil, accountContext: CodexAccountContext? = nil,
                   invalidateWeeklyObservation: Bool = false, rebuild: Bool = false, quotaSampleAt: Date? = nil,
                   cancellation: RefreshCancellation? = nil, validateCommit: (() -> Bool)? = nil) throws -> LocalUsageSnapshot {
+        try snapshotWithBreakdowns(
+            weeklyWindow: weeklyWindow,
+            accountContext: accountContext,
+            invalidateWeeklyObservation: invalidateWeeklyObservation,
+            rebuild: rebuild,
+            quotaSampleAt: quotaSampleAt,
+            cancellation: cancellation,
+            validateCommit: validateCommit
+        ).snapshot
+    }
+
+    func snapshotWithBreakdowns(weeklyWindow: RateLimitWindow? = nil, accountContext: CodexAccountContext? = nil,
+                                invalidateWeeklyObservation: Bool = false, rebuild: Bool = false, quotaSampleAt: Date? = nil,
+                                cancellation: RefreshCancellation? = nil,
+                                validateCommit: (() -> Bool)? = nil) throws -> LocalUsageUpdate {
         try RefreshWork.$cancellation.withValue(cancellation) {
             while !lock.try() { try RefreshWork.check(); Thread.sleep(forTimeInterval: 0.02) }
             defer { lock.unlock(); copyLedger = nil; _ = malloc_zone_pressure_relief(nil, 0) }
@@ -83,7 +98,7 @@ final class LocalUsageScanner: @unchecked Sendable {
     }
 
     private func scanLocked(weeklyWindow: RateLimitWindow?, accountContext: CodexAccountContext?,
-                            invalidateWeeklyObservation: Bool, rebuild: Bool, quotaSampleAt: Date?, validateCommit: (() -> Bool)?) throws -> LocalUsageSnapshot {
+                            invalidateWeeklyObservation: Bool, rebuild: Bool, quotaSampleAt: Date?, validateCommit: (() -> Bool)?) throws -> LocalUsageUpdate {
         try RefreshWork.check()
         scanIssues = []
         rootStatuses = []
@@ -389,6 +404,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                 cacheChanged = true
             }
         }
+        let breakdowns = makeHomeBreakdowns(cache: cache, rootURLs: rootURLs)
         var snapshot = makeSnapshot(
             cache: cache,
             filesScanned: files.count,
@@ -404,7 +420,53 @@ final class LocalUsageScanner: @unchecked Sendable {
         snapshot.persistence = cacheStore.persistence
         stats.durationMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         log(stats: stats, coldScan: isColdScan)
-        return snapshot
+        return LocalUsageUpdate(snapshot: snapshot, homeBreakdowns: breakdowns)
+    }
+
+    private func makeHomeBreakdowns(cache: LocalUsageScanCache, rootURLs: [URL]) -> [HomeUsageBreakdown] {
+        // Map each session root back to its canonical Codex home directory, matching longest prefix first.
+        let rootMappings: [(rootPath: String, homePath: String)] = rootURLs.map { url in
+            let canonicalRoot = CodexPaths.canonical(url)
+            let name = canonicalRoot.lastPathComponent
+            let homeURL = (name == "sessions" || name == "archived_sessions")
+                ? canonicalRoot.deletingLastPathComponent()
+                : canonicalRoot
+            return (canonicalRoot.path, CodexPaths.canonical(homeURL).path)
+        }.sorted { $0.rootPath.count > $1.rootPath.count }
+
+        var accumulators: [String: (totals: TokenUsage, eventCount: Int, cost: TokenCostAccumulator)] = [:]
+        for (_, homePath) in rootMappings where accumulators[homePath] == nil {
+            accumulators[homePath] = (TokenUsage(), 0, TokenCostAccumulator())
+        }
+
+        for (path, state) in cache.files {
+            let homePath: String
+            if let matched = rootMappings.first(where: { path.hasPrefix($0.rootPath + "/") }) {
+                homePath = matched.homePath
+            } else {
+                let canonical = CodexPaths.canonical(URL(fileURLWithPath: path)).path
+                homePath = rootMappings.first(where: { canonical.hasPrefix($0.rootPath + "/") })?.homePath ?? ""
+            }
+            guard !homePath.isEmpty else { continue }
+            var bucket = accumulators[homePath] ?? (TokenUsage(), 0, TokenCostAccumulator())
+            bucket.totals.add(state.totals)
+            bucket.eventCount += state.eventCount
+            if let dailyCost = state.dailyCost {
+                bucket.cost.merge(dailyCost)
+            }
+            accumulators[homePath] = bucket
+        }
+
+        return accumulators.keys.sorted().map { homePath in
+            let entry = accumulators[homePath]!
+            return AccountUsageBreakdownBuilder.homeBreakdown(
+                codexHome: homePath,
+                totals: entry.totals,
+                eventCount: entry.eventCount,
+                cost: entry.cost.estimate(),
+                credits: entry.cost.creditEstimate()
+            )
+        }
     }
 
     private func applyCopyContributions(_ ledger: UsageCopyLedger, cache: inout LocalUsageScanCache) throws {

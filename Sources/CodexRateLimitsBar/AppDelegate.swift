@@ -12,12 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var homeSelection = CodexHomePreferences.load()
     private lazy var refreshController = UsageRefreshController(selection: homeSelection)
     private var homesWindow: CodexHomesWindow?
+    private var usageBreakdownWindow: UsageBreakdownWindow?
     private lazy var refreshEvents = RefreshEventMonitor(controller: refreshController)
     private let menu = NSMenu()
     private var accountCardItems: [NSMenuItem] = []
     private var accountCardViews: [RateLimitsMenuView] = []
     private let localUsagePanelItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let localUsagePanelView = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 420))
+    private let localUsagePanelView = LocalUsageMenuView(
+        frame: NSRect(x: 0, y: 0, width: 440, height: LocalUsageMenuView.height(for: nil, freshness: nil))
+    )
     private let errorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let preferencesItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let preferencesView = PreferencesMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 104))
@@ -89,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         localUsagePanelItem.isEnabled = false
         errorItem.isEnabled = false
         localUsagePanelItem.view = localUsagePanelView
+        localUsagePanelView.onOpenDetails = { [weak self] in self?.showUsageBreakdown() }
         errorItem.isHidden = true
         preferencesItem.view = preferencesView
         preferencesView.configure(
@@ -110,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         menu.addItem(errorItem)
         menu.addItem(preferencesItem)
         menu.addItem(.separator())
+
+        let detailsItem = NSMenuItem(title: AppText.openUsageDetailsMenu, action: #selector(showUsageBreakdown), keyEquivalent: "d")
+        detailsItem.target = self
+        menu.addItem(detailsItem)
 
         let homesItem = NSMenuItem(title: AppText.switchCodexHome, action: #selector(showCodexHomes), keyEquivalent: ",")
         homesItem.target = self
@@ -151,6 +159,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc private func refreshFromMenu() { refreshController.refresh() }
+
+    @objc private func showUsageBreakdown() {
+        let report = refreshController.state.usageBreakdownReport(primaryFreshness: refreshController.freshness)
+        if let usageBreakdownWindow {
+            usageBreakdownWindow.update(report: report)
+            usageBreakdownWindow.showWindow(nil)
+            activateApp()
+            return
+        }
+        usageBreakdownWindow = UsageBreakdownWindow(report: report) { [weak self] in
+            self?.refreshController.refresh()
+        }
+        usageBreakdownWindow?.showWindow(nil)
+        activateApp()
+    }
 
     @objc private func showCodexHomes() {
         if let homesWindow, homesWindow.window?.isVisible == true {
@@ -424,6 +447,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             renderMenuCards(state: state, freshness: freshness)
         } else {
             syncAccountCardItems(count: groups.count)
+        }
+        if let usageBreakdownWindow, usageBreakdownWindow.window?.isVisible == true {
+            usageBreakdownWindow.update(report: state.usageBreakdownReport(primaryFreshness: freshness))
         }
         updateCombinedError()
     }

@@ -12,6 +12,7 @@ public struct UsageRefreshState: Sendable {
     public internal(set) var resetCredits: ResetCreditsSnapshot?
     public internal(set) var additionalAccounts: [AccountQuotaSnapshot] = []
     public internal(set) var localUsage: LocalUsageSnapshot?
+    public internal(set) var homeUsageBreakdowns: [HomeUsageBreakdown] = []
     public internal(set) var quotaForecast: QuotaForecast?
     public internal(set) var quotaMonitorError: String?
     public internal(set) var quotaAlertError: String?
@@ -47,5 +48,17 @@ public struct UsageRefreshState: Sendable {
 
     public func accountGroups(primaryFreshness: RefreshSnapshot) -> [AccountQuotaGroup] {
         AccountQuotaDeduplicator.groupByEmail(allAccounts(primaryFreshness: primaryFreshness))
+    }
+
+    public func usageBreakdownReport(
+        primaryFreshness: RefreshSnapshot,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> AccountUsageBreakdownReport {
+        AccountUsageBreakdownBuilder.build(
+            accounts: allAccounts(primaryFreshness: primaryFreshness),
+            homeBreakdowns: homeUsageBreakdowns,
+            localUsage: localUsage,
+            home: home
+        )
     }
 }

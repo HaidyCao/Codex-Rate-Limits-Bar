@@ -355,15 +355,147 @@ extension AppText {
     }
 
     public static func pricingCoverage(cost: UsageCostEstimate?, credits: UsageCreditEstimate?) -> String {
-        let api = (cost?.notApplicableTokens ?? 0) > 0 && cost?.pricedTokens == 0 && cost?.unpricedTokens == 0
-            ? "API N/A" : "API \(CreditFormatter.string(cost?.coveragePercent))%"
-        let values = "\(api) · credits \(CreditFormatter.string(credits?.coveragePercent))%"
+        let values = compactPricingCoverage(cost: cost, credits: credits)
         return localized(
             en: "Price coverage: \(values)",
             zhHans: "定价覆盖：\(values)",
             zhHant: "定價覆蓋：\(values)",
             ja: "価格カバー率：\(values)",
             ko: "가격 적용률: \(values)"
+        )
+    }
+
+    public static func compactPricingCoverage(cost: UsageCostEstimate?, credits: UsageCreditEstimate?) -> String {
+        let api = (cost?.notApplicableTokens ?? 0) > 0 && cost?.pricedTokens == 0 && cost?.unpricedTokens == 0
+            ? "API N/A" : "API \(CreditFormatter.string(cost?.coveragePercent))%"
+        return "\(api) · credits \(CreditFormatter.string(credits?.coveragePercent))%"
+    }
+
+    public static var usageDetailsAction: String {
+        localized(en: "Details ›", zhHans: "明细 ›", zhHant: "明細 ›", ja: "詳細 ›", ko: "상세 ›")
+    }
+
+    public static var openUsageDetailsMenu: String {
+        localized(en: "Usage Details…", zhHans: "用量明细…", zhHant: "用量明細…", ja: "使用量の詳細…", ko: "사용량 상세…")
+    }
+
+    public static var usageBreakdownTitle: String {
+        localized(en: "Usage Details", zhHans: "用量明细", zhHant: "用量明細", ja: "使用量の詳細", ko: "사용량 상세")
+    }
+
+    public static func usageBreakdownDateSubtitle(_ localDate: String?) -> String {
+        let date = localDate ?? "--"
+        return localized(
+            en: "Today · \(date)",
+            zhHans: "今日 · \(date)",
+            zhHant: "今日 · \(date)",
+            ja: "今日 · \(date)",
+            ko: "오늘 · \(date)"
+        )
+    }
+
+    public static func allAccountsOption(count: Int) -> String {
+        localized(
+            en: "All Accounts (\(count))",
+            zhHans: "全部账户 (\(count))",
+            zhHant: "全部帳戶 (\(count))",
+            ja: "すべてのアカウント (\(count))",
+            ko: "전체 계정 (\(count))"
+        )
+    }
+
+    public static var byAccountSectionTitle: String {
+        localized(en: "By Account", zhHans: "按账户汇总", zhHant: "依帳戶彙總", ja: "アカウント別", ko: "계정별 요약")
+    }
+
+    public static var byModelSectionTitle: String {
+        localized(en: "By Model", zhHans: "按模型明细", zhHant: "依模型明細", ja: "モデル別内訳", ko: "모델별 내역")
+    }
+
+    public static var columnAccount: String {
+        localized(en: "Account", zhHans: "账户", zhHant: "帳戶", ja: "アカウント", ko: "계정")
+    }
+
+    public static var columnModel: String {
+        localized(en: "Model", zhHans: "模型", zhHant: "模型", ja: "モデル", ko: "모델")
+    }
+
+    public static var columnTokens: String {
+        localized(en: "Tokens", zhHans: "Token 消耗", zhHant: "Token 消耗", ja: "トークン", ko: "토큰")
+    }
+
+    public static var columnCredits: String {
+        localized(en: "Credits (Est.)", zhHans: "Credits 等值", zhHant: "Credits 等值", ja: "Credits 換算", ko: "Credits 환산")
+    }
+
+    public static var columnAPICost: String {
+        localized(en: "Standard API", zhHans: "Standard API 价值", zhHant: "Standard API 價值", ja: "Standard API 相当額", ko: "Standard API 가치")
+    }
+
+    public static var totalTokensTitle: String {
+        localized(en: "Total Tokens", zhHans: "总 Token 消耗", zhHant: "總 Token 消耗", ja: "総トークン数", ko: "총 토큰 사용량")
+    }
+
+    public static var estimatedCreditsTitle: String {
+        localized(en: "Purchased Credits (Est.)", zhHans: "购买 credits 等值", zhHant: "購買 credits 等值", ja: "購入 credits 換算", ko: "구매 credits 환산")
+    }
+
+    public static var apiValueTitle: String {
+        localized(en: "Standard API Value", zhHans: "Standard API 价值", zhHant: "Standard API 價值", ja: "Standard API 相当額", ko: "Standard API 가치")
+    }
+
+    public static var noModelUsageToday: String {
+        localized(
+            en: "No model usage recorded today.",
+            zhHans: "今日暂无模型用量记录。",
+            zhHant: "今日暫無模型用量記錄。",
+            ja: "本日のモデル使用記録はありません。",
+            ko: "오늘 기록된 모델 사용량이 없습니다."
+        )
+    }
+
+    public static var freeSafetyCheckTag: String {
+        localized(en: "Free safety check", zhHans: "免费安全审批", zhHant: "免費安全審批", ja: "無料安全確認", ko: "무료 안전 검토")
+    }
+
+    public static var unpricedTag: String {
+        localized(en: "Unpriced", zhHans: "未计价", zhHant: "未計價", ja: "未計算", ko: "미산정")
+    }
+
+    public static var partialTag: String {
+        localized(en: "Partial", zhHans: "部分计价", zhHant: "部分計價", ja: "一部計算", ko: "일부 산정")
+    }
+
+    public static func coverageSubtitle(_ percent: Double, notApplicable: Bool = false) -> String {
+        if notApplicable { return "API N/A" }
+        let value = "\(CreditFormatter.string(percent))%"
+        return localized(
+            en: "Coverage \(value)",
+            zhHans: "覆盖 \(value)",
+            zhHant: "覆蓋 \(value)",
+            ja: "カバー率 \(value)",
+            ko: "적용률 \(value)"
+        )
+    }
+
+    public static func clickAccountRowHint() -> String {
+        localized(
+            en: "Click a row to switch model breakdown",
+            zhHans: "单击切换下方各模型明细",
+            zhHant: "單擊切換下方各模型明細",
+            ja: "行をクリックしてモデル内訳を切替",
+            ko: "행을 클릭해 모델별 내역 전환"
+        )
+    }
+
+    public static func accountShareOfTotal(_ percent: Double) -> String {
+        let value = String(format: "%.0f%%", max(0, min(100, percent)))
+        return localized(
+            en: "\(value) of total",
+            zhHans: "占全部账户 \(value)",
+            zhHant: "佔全部帳戶 \(value)",
+            ja: "全体の \(value)",
+            ko: "전체 계정의 \(value)"
         )
     }
 

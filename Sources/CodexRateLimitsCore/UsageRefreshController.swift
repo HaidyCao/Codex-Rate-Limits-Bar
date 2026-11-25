@@ -210,10 +210,13 @@ public final class UsageRefreshController {
                                         quotaSampleAt: state.quotaSampleAt, rebuild: ticket.rebuild)
         notifyChange()
         executor.execute(.local) { [weak self] in
-            let result = Result {
+            let result = Result { () throws -> LocalUsageUpdate in
                 try cancellation.check()
                 guard ticket.accountIdentity == services.identity() else { throw RuntimeError("Account changed.") }
-                return try services.local(request, cancellation)
+                if let reader = services.localWithBreakdowns {
+                    return try reader(request, cancellation)
+                }
+                return LocalUsageUpdate(snapshot: try services.local(request, cancellation), homeBreakdowns: [])
             }
             DispatchQueue.main.async {
                 self?.completeLocal(ticket, result: result)
@@ -221,16 +224,19 @@ public final class UsageRefreshController {
         }
     }
 
-    private func completeLocal(_ ticket: RefreshTicket, result: Result<LocalUsageSnapshot, Error>) {
+    private func completeLocal(_ ticket: RefreshTicket, result: Result<LocalUsageUpdate, Error>) {
         synchronizeAccount()
         let outcome: RefreshOutcome
         switch result {
-        case .success(let value): outcome = RefreshOutcome.local(value)
+        case .success(let value): outcome = RefreshOutcome.local(value.snapshot)
         case .failure(let error): outcome = RefreshOutcome(.failed, error: Self.normalizedErrorText(error))
         }
         let accepted = coordinator.complete(ticket, outcomes: [.localUsage: outcome], now: now())
         operations.removeValue(forKey: ticket.id)
-        if accepted, outcome.phase != .failed, case .success(let value) = result { state.localUsage = value }
+        if accepted, outcome.phase != .failed, case .success(let value) = result {
+            state.localUsage = value.snapshot
+            state.homeUsageBreakdowns = value.homeBreakdowns
+        }
         notifyChange()
         refreshLocal(reason: .timer)
     }
@@ -245,6 +251,7 @@ public final class UsageRefreshController {
             state.quotaAlertError = nil
             if let ticket = coordinator.invalidate(.local, now: now(), clear: true) { operations[ticket.id]?.cancel() }
             state.localUsage = nil
+            state.homeUsageBreakdowns = []
             state.resetCredits = nil
         }
         state.accountContext = update.accountContext

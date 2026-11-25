@@ -21,11 +21,17 @@ struct LocalUsageRequest: Sendable {
     let rebuild: Bool
 }
 
+struct LocalUsageUpdate: Sendable {
+    let snapshot: LocalUsageSnapshot
+    let homeBreakdowns: [HomeUsageBreakdown]
+}
+
 struct UsageRefreshServices: Sendable {
     let identity: @Sendable () -> String
     var secondaryIdentity: @Sendable () -> String = { "" }
     let official: @Sendable (RefreshCancellation) throws -> OfficialUsageUpdate
     let local: @Sendable (LocalUsageRequest, RefreshCancellation) throws -> LocalUsageSnapshot
+    var localWithBreakdowns: (@Sendable (LocalUsageRequest, RefreshCancellation) throws -> LocalUsageUpdate)? = nil
     let history: @Sendable (RateLimitWindow, Bool, CodexAccountContext?) -> QuotaMonitorSnapshot
     var acknowledgeAlert: @Sendable (QuotaAlertEvent) -> String? = { _ in nil }
     var localHomeCount = 1
@@ -48,6 +54,7 @@ struct UsageRefreshServices: Sendable {
             secondaryIdentity: { session.secondaryIdentity },
             official: { try session.official($0) },
             local: { try session.local($0, cancellation: $1) },
+            localWithBreakdowns: { try session.localWithBreakdowns($0, cancellation: $1) },
             history: { session.monitor.update(window: $0, alertsEnabled: $1, accountContext: $2) },
             acknowledgeAlert: { session.monitor.acknowledge($0) }, localHomeCount: selection.localHomes.count)
     }
@@ -234,12 +241,16 @@ final class SelectedCodexSession: @unchecked Sendable {
     }
 
     func local(_ request: LocalUsageRequest, cancellation: RefreshCancellation) throws -> LocalUsageSnapshot {
+        try localWithBreakdowns(request, cancellation: cancellation).snapshot
+    }
+
+    func localWithBreakdowns(_ request: LocalUsageRequest, cancellation: RefreshCancellation) throws -> LocalUsageUpdate {
         let current = source
         let context = request.accountContext
         let matches = context?.accountKey != nil && context?.accountKey == current.identityKey
             && context?.codexHome == current.codexHome.path
         if context?.accountKey != nil && !matches { throw RuntimeError("Codex account changed before scanning; retry the request.") }
-        return try scanner.snapshot(weeklyWindow: matches ? request.weeklyWindow : nil, accountContext: context,
+        return try scanner.snapshotWithBreakdowns(weeklyWindow: matches ? request.weeklyWindow : nil, accountContext: context,
             invalidateWeeklyObservation: context != nil && !matches, rebuild: request.rebuild,
             quotaSampleAt: matches ? request.quotaSampleAt : nil, cancellation: cancellation,
             validateCommit: { current.matches(self.source) })

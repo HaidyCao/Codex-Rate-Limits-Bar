@@ -88,7 +88,7 @@ import Foundation
                 }
             }
             let rate = RateLimitsMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 180))
-            let usage = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: 420))
+            let usage = LocalUsageMenuView(frame: NSRect(x: 0, y: 0, width: 440, height: LocalUsageMenuView.height(for: nil, freshness: nil)))
             let primaryAccount = AccountQuotaSnapshot(
                 codexHome: payload.accountContext?.codexHome ?? "",
                 sourceHomes: payload.accountContext.map { [$0.codexHome] } ?? [],
@@ -320,8 +320,52 @@ import Foundation
             }
         }
         try verifyCodexHomes(output: output)
-        scenarios += 2
+        try verifyUsageBreakdown(output: output)
+        scenarios += 4
         print("AppKit verification passed: \(scenarios) shared-data/state scenarios, light and dark renders in \(output.path)")
+    }
+
+    @MainActor private static func verifyUsageBreakdown(output: URL) throws {
+        func decodeJSON<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+            try JSONDecoder().decode(type, from: Data(json.utf8))
+        }
+        let home = URL(fileURLWithPath: "/Users/fixture")
+        let aliceCtx = try decodeJSON(CodexAccountContext.self, #"{"codexHome":"/Users/fixture/.codex","authenticationSource":"/Users/fixture/.codex/auth.json","accountKey":"k-a","accountLabel":"alice@work.com","limitID":"codex"}"#)
+        let bobCtx = try decodeJSON(CodexAccountContext.self, #"{"codexHome":"/Users/fixture/.codex-2","authenticationSource":"/Users/fixture/.codex-2/auth.json","accountKey":"k-b","accountLabel":"bob@personal.com","limitID":"codex"}"#)
+
+        let accounts = [
+            AccountQuotaSnapshot(codexHome: aliceCtx.codexHome, sourceHomes: [aliceCtx.codexHome, "/Users/fixture/.codex-cli"], isPrimary: true, accountContext: aliceCtx, planType: "pro", weeklyWindow: nil, credits: nil, resetCredits: nil, quotaFreshness: nil, creditsFreshness: nil, resetCreditsFreshness: nil, error: nil),
+            AccountQuotaSnapshot(codexHome: bobCtx.codexHome, sourceHomes: [bobCtx.codexHome], isPrimary: false, accountContext: bobCtx, planType: "plus", weeklyWindow: nil, credits: nil, resetCredits: nil, quotaFreshness: nil, creditsFreshness: nil, resetCreditsFreshness: nil, error: nil),
+        ]
+
+        let astra = UsageModelBreakdown(model: "gpt-6.2-astra", canonicalModel: "gpt-6.2-astra", inputTokens: 820_000, cachedInputTokens: 640_000, cacheWriteInputTokens: 0, outputTokens: 120_000, totalTokens: 940_000, estimatedCostUSD: 1.84, apiPricedTokens: 940_000, apiUnpricedTokens: 0, apiNotApplicableTokens: 0, estimatedCredits: 46.0, creditPricedTokens: 940_000, creditUnpricedTokens: 0, creditExemptTokens: 0)
+        let sol = UsageModelBreakdown(model: "gpt-6.2-sol", canonicalModel: "gpt-6.2-sol", inputTokens: 250_000, cachedInputTokens: 180_000, cacheWriteInputTokens: 0, outputTokens: 45_000, totalTokens: 295_000, estimatedCostUSD: 0.42, apiPricedTokens: 295_000, apiUnpricedTokens: 0, apiNotApplicableTokens: 0, estimatedCredits: 10.5, creditPricedTokens: 295_000, creditUnpricedTokens: 0, creditExemptTokens: 0)
+        let safety = UsageModelBreakdown(model: "codex-auto-review", canonicalModel: nil, inputTokens: 18_000, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 2_000, totalTokens: 20_000, estimatedCostUSD: nil, apiPricedTokens: 0, apiUnpricedTokens: 0, apiNotApplicableTokens: 20_000, estimatedCredits: 0, creditPricedTokens: 20_000, creditUnpricedTokens: 0, creditExemptTokens: 20_000)
+        let bobSol = UsageModelBreakdown(model: "gpt-6.1-sol", canonicalModel: "gpt-6.1-sol", inputTokens: 160_000, cachedInputTokens: 90_000, cacheWriteInputTokens: 0, outputTokens: 25_000, totalTokens: 185_000, estimatedCostUSD: 0.28, apiPricedTokens: 185_000, apiUnpricedTokens: 0, apiNotApplicableTokens: 0, estimatedCredits: 7.0, creditPricedTokens: 185_000, creditUnpricedTokens: 0, creditExemptTokens: 0)
+
+        let homeBreakdowns = [
+            HomeUsageBreakdown(codexHome: aliceCtx.codexHome, totalTokens: 1_255_000, inputTokens: 1_088_000, cachedInputTokens: 820_000, cacheWriteInputTokens: 0, outputTokens: 167_000, eventCount: 24, hasIncompleteBreakdown: false, estimatedCostUSD: 2.26, apiCoveragePercent: 100, apiPricedTokens: 1_235_000, apiUnpricedTokens: 0, apiNotApplicableTokens: 20_000, estimatedCredits: 56.5, creditCoveragePercent: 100, creditPricedTokens: 1_255_000, creditUnpricedTokens: 0, creditExemptTokens: 20_000, models: [astra, sol, safety]),
+            HomeUsageBreakdown(codexHome: bobCtx.codexHome, totalTokens: 185_000, inputTokens: 160_000, cachedInputTokens: 90_000, cacheWriteInputTokens: 0, outputTokens: 25_000, eventCount: 6, hasIncompleteBreakdown: false, estimatedCostUSD: 0.28, apiCoveragePercent: 100, apiPricedTokens: 185_000, apiUnpricedTokens: 0, apiNotApplicableTokens: 0, estimatedCredits: 7.0, creditCoveragePercent: 100, creditPricedTokens: 185_000, creditUnpricedTokens: 0, creditExemptTokens: 0, models: [bobSol]),
+        ]
+
+        let built = AccountUsageBreakdownBuilder.build(accounts: accounts, homeBreakdowns: homeBreakdowns, localUsage: nil, home: home)
+        let report = AccountUsageBreakdownReport(localDate: "2026-11-25", pricingMetadata: nil, all: built.all, accounts: built.accounts)
+        let view = UsageBreakdownView(report: report)
+        view.layoutSubtreeIfNeeded()
+        try require(view.selectedAccountID == "all" && view.displayedAccountCount == 3 && view.displayedModelCount == 4,
+                    "All-accounts breakdown view lost account or model rows")
+        try render(view, name: "usage-breakdown-all", output: output)
+
+        view.selectAccount(id: report.accounts[0].id)
+        view.layoutSubtreeIfNeeded()
+        try require(view.selectedAccountID == report.accounts[0].id && view.displayedAccountCount == 3 && view.displayedModelCount == 3,
+                    "Single-account breakdown view did not keep master-detail accounts or filter models cleanly")
+        try render(view, name: "usage-breakdown-account", output: output)
+
+        view.sortModels(by: "api", ascending: true)
+        let sortedNames = view.displayedModels.map(\.model)
+        try require(sortedNames == ["gpt-6.2-sol", "gpt-6.2-astra", "codex-auto-review"],
+                    "Model column sorting did not order priced rows ascending with N/A last: \(sortedNames)")
     }
 
     @MainActor private static func verifyCodexHomes(output: URL) throws {
