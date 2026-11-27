@@ -79,6 +79,9 @@ public struct ResetCreditItem: Codable, Sendable {
     public let expiresAtLabel: String?
     public let createdAtShortLabel: String?
     public let expiresAtShortLabel: String?
+    public var title: String? = nil
+    public var description: String? = nil
+    public var neverExpires: Bool? = nil
 }
 
 public struct ResetCreditsDisplay: Codable, Sendable {

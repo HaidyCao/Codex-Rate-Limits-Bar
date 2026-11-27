@@ -56,7 +56,14 @@ extension AppText {
         )
     }
 
-    public static func resetCreditDetail(index: Int, status: String?, expiresAt: String?) -> String {
+    public static var neverExpires: String {
+        localized(en: "Never expires", zhHans: "永不过期", zhHant: "永不過期", ja: "無期限", ko: "만료 없음")
+    }
+
+    public static func resetCreditDetail(index: Int, status: String?, expiresAt: String?, neverExpires: Bool = false) -> String {
+        if neverExpires && (expiresAt == nil || expiresAt == Self.neverExpires || expiresAt == notSet) {
+            return "\(index). \(status ?? unknown) · \(Self.neverExpires)"
+        }
         let expiration = expiresAt ?? notSet
         return localized(
             en: "\(index). \(status ?? unknown) · Expires \(expiration)",
@@ -69,7 +76,7 @@ extension AppText {
 
     public static func resetCreditTypeLabel(_ value: String?) -> String {
         switch value {
-        case "codex_rate_limits":
+        case "codex_rate_limits", "codexRateLimits":
             return resetCreditsCategory
         case let value? where !value.isEmpty:
             return value
@@ -82,6 +89,8 @@ extension AppText {
         switch value {
         case "available":
             return localized(en: "Available", zhHans: "可用", zhHant: "可用", ja: "利用可能", ko: "사용 가능")
+        case "redeeming":
+            return localized(en: "Redeeming", zhHans: "兑换中", zhHant: "兌換中", ja: "交換中", ko: "사용 중")
         case "redeemed":
             return localized(en: "Redeemed", zhHans: "已兑换", zhHant: "已兌換", ja: "交換済み", ko: "교환됨")
         case "expired":
@@ -273,14 +282,14 @@ extension AppText {
 
     public static func weeklyQuotaEstimatedCost(_ estimate: WeeklyQuotaCostEstimate?) -> String {
         if let valuation = estimate?.valuation {
-            if valuation.status == .ready, let lower = valuation.lowerUSD, let upper = valuation.upperUSD {
-                let range = weeklyValueRange(lower: lower, upper: upper)
+            if valuation.status == .ready, let amount = valuation.estimatedUSD ?? estimate?.estimatedQuotaUSD {
+                let value = roundedWeeklyEstimateUSD(amount)
                 return localized(
-                    en: "Local weekly API equivalent \(range)",
-                    zhHans: "本机周额度 API 等价 \(range)",
-                    zhHant: "本機週額度 API 等價 \(range)",
-                    ja: "ローカル週間 API 相当額 \(range)",
-                    ko: "로컬 주간 API 상당액 \(range)"
+                    en: "Local weekly quota estimate about \(value)",
+                    zhHans: "本机推算周额度约 \(value)",
+                    zhHant: "本機推算週額度約 \(value)",
+                    ja: "ローカル推定の週間上限は約 \(value)",
+                    ko: "로컬 추정 주간 한도 약 \(value)"
                 )
             }
             let reason = weeklyValuationReason(valuation.reason)
@@ -321,7 +330,7 @@ extension AppText {
             )
         }
         guard let amount = estimate.estimatedQuotaUSD else {
-            if estimate.unpricedTokens > 0 && estimate.coveragePercent < 95 {
+            if estimate.unpricedTokens > 0 && estimate.coveragePercent < 80 {
                 let coverage = CreditFormatter.string(estimate.coveragePercent)
                 return localized(
                     en: "Weekly prices incomplete · \(coverage)% covered",
@@ -339,7 +348,7 @@ extension AppText {
                 ko: "주간 한도 금액 표본 수집 중"
             )
         }
-        let value = USDFormatter.string(amount)
+        let value = roundedWeeklyEstimateUSD(amount)
         return localized(
             en: "Local weekly quota estimate about \(value)",
             zhHans: "本机推算周额度约 \(value)",
@@ -371,6 +380,16 @@ extension AppText {
     public static func weeklyValuationDetails(_ value: WeeklyQuotaValuation?) -> String {
         guard let value else { return "" }
         var lines = [weeklyValuationSummary(value)]
+        if let lower = value.lowerUSD, let upper = value.upperUSD {
+            let range = weeklyValueRange(lower: lower, upper: upper)
+            lines.append(localized(
+                en: "Observed range: \(range)",
+                zhHans: "观测区间：\(range)",
+                zhHant: "觀測區間：\(range)",
+                ja: "観測レンジ：\(range)",
+                ko: "관측 범위: \(range)"
+            ))
+        }
         if let reason = value.reason { lines.append(weeklyValuationReason(reason)) }
         lines.append(localized(
             en: "\(value.sampleCount) official samples; \(value.rejectedIntervalCount) intervals excluded; \(value.effectiveUsedPercent) effective percentage points.",
@@ -397,6 +416,39 @@ extension AppText {
             ko: "범위는 로컬 구간 차이와 시간 오차를 반영하며 통계적 신뢰구간이 아닙니다. 다른 기기와 클라우드는 제외됩니다."
         ))
         return lines.joined(separator: "\n")
+    }
+
+    static func roundedWeeklyEstimateUSD(_ amount: Double) -> String {
+        guard amount.isFinite, amount >= 0 else { return "--" }
+        if amount == 0 { return "$0" }
+        if amount < 0.01 { return "<$0.01" }
+        let step: Double
+        let decimals: Int
+        if amount < 1 {
+            step = 0.1
+            decimals = 2
+        } else if amount < 20 {
+            step = 1
+            decimals = 0
+        } else if amount < 100 {
+            step = 5
+            decimals = 0
+        } else if amount < 1000 {
+            step = 10
+            decimals = 0
+        } else {
+            step = 50
+            decimals = 0
+        }
+        let rounded = (amount / step).rounded() * step
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        formatter.minimumFractionDigits = decimals
+        formatter.maximumFractionDigits = decimals
+        return "$\(formatter.string(from: NSNumber(value: rounded)) ?? "--")"
     }
 
     static func weeklyValueRange(lower: Double, upper: Double) -> String {

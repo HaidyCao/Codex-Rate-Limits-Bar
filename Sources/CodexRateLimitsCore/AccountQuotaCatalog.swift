@@ -14,6 +14,8 @@ public struct AccountQuotaSnapshot: Sendable {
     public let creditsFreshness: DataFreshness?
     public let resetCreditsFreshness: DataFreshness?
     public let error: String?
+    public let forecast: QuotaForecast?
+    public let weeklyQuotaCost: WeeklyQuotaCostEstimate?
 
     public init(
         codexHome: String,
@@ -27,7 +29,9 @@ public struct AccountQuotaSnapshot: Sendable {
         quotaFreshness: DataFreshness?,
         creditsFreshness: DataFreshness?,
         resetCreditsFreshness: DataFreshness?,
-        error: String?
+        error: String?,
+        forecast: QuotaForecast? = nil,
+        weeklyQuotaCost: WeeklyQuotaCostEstimate? = nil
     ) {
         self.codexHome = codexHome
         self.sourceHomes = sourceHomes.isEmpty ? [codexHome] : sourceHomes
@@ -41,6 +45,8 @@ public struct AccountQuotaSnapshot: Sendable {
         self.creditsFreshness = creditsFreshness
         self.resetCreditsFreshness = resetCreditsFreshness
         self.error = error
+        self.forecast = forecast
+        self.weeklyQuotaCost = weeklyQuotaCost
     }
 
     public var weeklyRemaining: Int? { weeklyWindow?.remainingPercent }
@@ -288,7 +294,9 @@ public enum AccountQuotaDeduplicator {
             quotaFreshness: preferred.quotaFreshness ?? duplicate.quotaFreshness,
             creditsFreshness: preferred.creditsFreshness ?? duplicate.creditsFreshness,
             resetCreditsFreshness: preferred.resetCreditsFreshness ?? duplicate.resetCreditsFreshness,
-            error: preferred.error
+            error: preferred.error,
+            forecast: preferred.forecast ?? duplicate.forecast,
+            weeklyQuotaCost: preferred.weeklyQuotaCost ?? duplicate.weeklyQuotaCost
         )
     }
 }

@@ -13,6 +13,7 @@ public struct UsageRefreshState: Sendable {
     public internal(set) var additionalAccounts: [AccountQuotaSnapshot] = []
     public internal(set) var localUsage: LocalUsageSnapshot?
     public internal(set) var homeUsageBreakdowns: [HomeUsageBreakdown] = []
+    public internal(set) var accountWeeklyQuotaCosts: [String: WeeklyQuotaCostEstimate] = [:]
     public internal(set) var quotaForecast: QuotaForecast?
     public internal(set) var quotaMonitorError: String?
     public internal(set) var quotaAlertError: String?
@@ -23,6 +24,18 @@ public struct UsageRefreshState: Sendable {
     public var matchingWeeklyQuotaCost: WeeklyQuotaCostEstimate? {
         guard let resetDate = weeklyWindow?.resetDate, let estimate = localUsage?.weeklyQuotaCost,
               let scope = accountContext?.scopeKey, estimate.accountScopeKey == scope else { return nil }
+        return estimate.windowEndIso == SharedFormatters.iso8601String(from: resetDate) ? estimate : nil
+    }
+
+    public func matchingWeeklyQuotaCost(for account: AccountQuotaSnapshot) -> WeeklyQuotaCostEstimate? {
+        if account.isPrimary {
+            return matchingWeeklyQuotaCost
+        }
+        guard let resetDate = account.weeklyWindow?.resetDate,
+              let estimate = accountWeeklyQuotaCosts[account.codexHome] else { return nil }
+        if let scope = account.accountContext?.scopeKey, let estScope = estimate.accountScopeKey, scope != estScope {
+            return nil
+        }
         return estimate.windowEndIso == SharedFormatters.iso8601String(from: resetDate) ? estimate : nil
     }
 
@@ -41,9 +54,31 @@ public struct UsageRefreshState: Sendable {
             quotaFreshness: primaryFreshness.quota,
             creditsFreshness: primaryFreshness.credits,
             resetCreditsFreshness: primaryFreshness.resetCredits,
-            error: primaryFreshness.quota.error
+            error: primaryFreshness.quota.error,
+            forecast: quotaForecast,
+            weeklyQuotaCost: matchingWeeklyQuotaCost
         )
-        return [primary] + additionalAccounts
+        let enrichedAdditional = additionalAccounts.map { account in
+            let cost = matchingWeeklyQuotaCost(for: account)
+            guard cost != nil else { return account }
+            return AccountQuotaSnapshot(
+                codexHome: account.codexHome,
+                sourceHomes: account.sourceHomes,
+                isPrimary: false,
+                accountContext: account.accountContext,
+                planType: account.planType,
+                weeklyWindow: account.weeklyWindow,
+                credits: account.credits,
+                resetCredits: account.resetCredits,
+                quotaFreshness: account.quotaFreshness,
+                creditsFreshness: account.creditsFreshness,
+                resetCreditsFreshness: account.resetCreditsFreshness,
+                error: account.error,
+                forecast: account.forecast,
+                weeklyQuotaCost: cost
+            )
+        }
+        return [primary] + enrichedAdditional
     }
 
     public func accountGroups(primaryFreshness: RefreshSnapshot) -> [AccountQuotaGroup] {

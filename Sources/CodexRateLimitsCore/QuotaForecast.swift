@@ -65,6 +65,19 @@ public struct QuotaForecast: Codable, Equatable, Sendable {
 }
 
 public enum QuotaForecastEngine {
+    /// Expected remaining percentage at `now` assuming uniform consumption across the window.
+    public static func budgetRemainingPercent(window: RateLimitWindow, now: Date = Date()) -> Double? {
+        guard let resetDate = window.resetDate,
+              let durationMinutes = window.windowDurationMins,
+              durationMinutes > 0
+        else {
+            return nil
+        }
+        let duration = TimeInterval(durationMinutes * 60)
+        let timeRemaining = max(0, resetDate.timeIntervalSince(now))
+        return max(0, min(100, (timeRemaining / duration) * 100))
+    }
+
     public static func forecast(
         window: RateLimitWindow,
         samples: [QuotaSample],
@@ -372,6 +385,13 @@ public final class QuotaMonitor: @unchecked Sendable {
         var accountScopeKey: String?
     }
 
+    private struct ScopeState {
+        let fileURL: URL
+        var document: Document
+        var isLoaded = false
+        var isDirty = false
+    }
+
     public static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library")
@@ -381,16 +401,11 @@ public final class QuotaMonitor: @unchecked Sendable {
     }
 
     private let baseFileURL: URL
-    private var fileURL: URL
-    private var activeScopeKey: String?
     private let lock = NSLock()
-    private var isLoaded = false
-    private var isDirty = false
-    private var document = Document()
+    private var scopes: [String: ScopeState] = [:]
 
     public init(fileURL: URL = QuotaMonitor.defaultFileURL) {
         self.baseFileURL = fileURL
-        self.fileURL = fileURL
     }
 
     public func update(
@@ -405,53 +420,53 @@ public final class QuotaMonitor: @unchecked Sendable {
             return QuotaMonitorSnapshot(forecast: nil, alerts: [], sampleCount: 0, persistenceError: nil)
         }
         let scope = accountContext?.scopeKey
-        if activeScopeKey != scope {
-            activeScopeKey = scope
-            fileURL = scope.map {
+        let mapKey = scope ?? ""
+        var state = scopes[mapKey] ?? ScopeState(
+            fileURL: scope.map {
                 baseFileURL.deletingPathExtension().appendingPathExtension($0 + ".json")
-            } ?? baseFileURL
-            document = Document(accountScopeKey: scope)
-            isLoaded = false
-            isDirty = false
-        }
-        loadIfNeeded()
+            } ?? baseFileURL,
+            document: Document(accountScopeKey: scope)
+        )
+        loadIfNeeded(&state, expectedScope: scope)
 
         guard let windowID = QuotaWindowID(window: window) else {
+            scopes[mapKey] = state
             return QuotaMonitorSnapshot(forecast: nil, alerts: [], sampleCount: 0, persistenceError: nil)
         }
 
-        reconcileShiftedActiveWindow(to: windowID, resetAt: window.resetDate)
+        reconcileShiftedActiveWindow(in: &state, to: windowID, resetAt: window.resetDate)
         let sample = QuotaSample(
             windowID: windowID,
             timestamp: now,
             usedPercent: max(0, min(100, window.usedPercent)),
             remainingPercent: max(0, min(100, window.remainingPercent))
         )
-        if shouldAppend(sample) {
-            document.samples.append(sample)
-            pruneSamples(relativeTo: now)
-            isDirty = true
+        if shouldAppend(sample, in: state.document) {
+            state.document.samples.append(sample)
+            pruneSamples(in: &state.document, relativeTo: now)
+            state.isDirty = true
         }
 
-        let windowSamples = document.samples.filter { $0.windowID == windowID }
+        let windowSamples = state.document.samples.filter { $0.windowID == windowID }
         let forecast = QuotaForecastEngine.forecast(window: window, samples: windowSamples, now: now)
         let decision = QuotaAlertEvaluator.evaluate(
             window: window,
             forecast: forecast,
-            previousState: document.alertState,
+            previousState: state.document.alertState,
             alertsEnabled: alertsEnabled,
             now: now
         )
-        if decision.state != document.alertState {
-            document.alertState = decision.state
-            isDirty = true
+        if decision.state != state.document.alertState {
+            state.document.alertState = decision.state
+            state.isDirty = true
         }
 
-        let persistenceError = persistIfNeeded()
+        let persistenceError = persistIfNeeded(&state)
+        scopes[mapKey] = state
 
         let alerts = decision.events.map { event in
             var scoped = event
-            scoped.accountScopeKey = activeScopeKey
+            scoped.accountScopeKey = scope
             return scoped
         }
         return QuotaMonitorSnapshot(
@@ -467,28 +482,31 @@ public final class QuotaMonitor: @unchecked Sendable {
     func acknowledge(_ event: QuotaAlertEvent) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        guard isLoaded, activeScopeKey == event.accountScopeKey,
-              document.alertState.windowID == event.windowID else { return nil }
-        document.alertState.acknowledge(event)
-        isDirty = true
-        return persistIfNeeded()
+        let mapKey = event.accountScopeKey ?? ""
+        guard var state = scopes[mapKey], state.isLoaded,
+              state.document.alertState.windowID == event.windowID else { return nil }
+        state.document.alertState.acknowledge(event)
+        state.isDirty = true
+        let error = persistIfNeeded(&state)
+        scopes[mapKey] = state
+        return error
     }
 
-    private func persistIfNeeded() -> String? {
-        guard isDirty else { return nil }
+    private func persistIfNeeded(_ state: inout ScopeState) -> String? {
+        guard state.isDirty else { return nil }
         do {
-            try save()
-            isDirty = false
+            try save(state.document, to: state.fileURL)
+            state.isDirty = false
             return nil
         } catch {
             return error.localizedDescription
         }
     }
 
-    private func reconcileShiftedActiveWindow(to windowID: QuotaWindowID, resetAt: Date?) {
-        guard let previousID = document.alertState.windowID,
+    private func reconcileShiftedActiveWindow(in state: inout ScopeState, to windowID: QuotaWindowID, resetAt: Date?) {
+        guard let previousID = state.document.alertState.windowID,
               previousID != windowID,
-              let previousResetAt = document.alertState.resetAt,
+              let previousResetAt = state.document.alertState.resetAt,
               let resetAt,
               abs(resetAt.timeIntervalSince(previousResetAt)) < TimeInterval(windowID.durationMinutes * 60) * 0.5
         else {
@@ -496,7 +514,7 @@ public final class QuotaMonitor: @unchecked Sendable {
         }
 
         var changed = false
-        document.samples = document.samples.map { sample in
+        state.document.samples = state.document.samples.map { sample in
             guard sample.windowID == previousID else { return sample }
             changed = true
             return QuotaSample(
@@ -507,23 +525,23 @@ public final class QuotaMonitor: @unchecked Sendable {
             )
         }
         if changed {
-            isDirty = true
+            state.isDirty = true
         }
     }
 
-    private func loadIfNeeded() {
-        guard !isLoaded else { return }
-        isLoaded = true
-        guard let data = try? Data(contentsOf: fileURL) else { return }
+    private func loadIfNeeded(_ state: inout ScopeState, expectedScope: String?) {
+        guard !state.isLoaded else { return }
+        state.isLoaded = true
+        guard let data = try? Data(contentsOf: state.fileURL) else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
         if let loaded = try? decoder.decode(Document.self, from: data),
-           loaded.accountScopeKey == activeScopeKey {
-            document = loaded
+           loaded.accountScopeKey == expectedScope {
+            state.document = loaded
         }
     }
 
-    private func shouldAppend(_ sample: QuotaSample) -> Bool {
+    private func shouldAppend(_ sample: QuotaSample, in document: Document) -> Bool {
         guard let previous = document.samples.last(where: { $0.windowID == sample.windowID }) else {
             return true
         }
@@ -532,7 +550,7 @@ public final class QuotaMonitor: @unchecked Sendable {
             || sample.timestamp.timeIntervalSince(previous.timestamp) >= 30 * 60
     }
 
-    private func pruneSamples(relativeTo now: Date) {
+    private func pruneSamples(in document: inout Document, relativeTo now: Date) {
         let cutoff = now.addingTimeInterval(-60 * 24 * 60 * 60)
         document.samples.removeAll { $0.timestamp < cutoff }
         if document.samples.count > 2_000 {
@@ -540,7 +558,7 @@ public final class QuotaMonitor: @unchecked Sendable {
         }
     }
 
-    private func save() throws {
+    private func save(_ document: Document, to fileURL: URL) throws {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true

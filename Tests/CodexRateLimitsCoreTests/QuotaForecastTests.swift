@@ -300,6 +300,33 @@ final class QuotaForecastTests: XCTestCase {
         XCTAssertNotNil(snapshot.persistenceError)
     }
 
+    func testMonitorTracksMultipleAccountScopesConcurrentlyWithoutInterference() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuotaMonitorMulti-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let monitor = QuotaMonitor(fileURL: directory.appendingPathComponent("quota-history.json"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let resetAt = now.addingTimeInterval(TimeInterval(durationMinutes * 30))
+        let primaryCtx = CodexAccountContext(codexHome: "/Users/fixture/.codex", authenticationSource: "fixture", accountKey: "primary", accountLabel: "a@example.com", limitID: "codex")
+        let secondaryCtx = CodexAccountContext(codexHome: "/Users/fixture/.codex-2", authenticationSource: "fixture", accountKey: "secondary", accountLabel: "b@example.com", limitID: "codex")
+
+        // Interleave primary and secondary updates across 2 hours.
+        _ = monitor.update(window: makeWindow(resetAt: resetAt, remaining: 95), at: now.addingTimeInterval(-2 * 3600), alertsEnabled: true, accountContext: primaryCtx)
+        _ = monitor.update(window: makeWindow(resetAt: resetAt, remaining: 98), at: now.addingTimeInterval(-2 * 3600), alertsEnabled: false, accountContext: secondaryCtx)
+
+        let primaryNow = monitor.update(window: makeWindow(resetAt: resetAt, remaining: 75), at: now, alertsEnabled: true, accountContext: primaryCtx)
+        let secondaryNow = monitor.update(window: makeWindow(resetAt: resetAt, remaining: 92), at: now, alertsEnabled: false, accountContext: secondaryCtx)
+
+        XCTAssertEqual(primaryNow.sampleCount, 2)
+        XCTAssertEqual(primaryNow.forecast?.status, .atRisk)
+        XCTAssertEqual(secondaryNow.sampleCount, 2)
+        XCTAssertEqual(secondaryNow.forecast?.basis, .recentTrend)
+        XCTAssertTrue(secondaryNow.alerts.isEmpty)
+
+        let budget = try XCTUnwrap(QuotaForecastEngine.budgetRemainingPercent(window: makeWindow(resetAt: resetAt, remaining: 92), now: now))
+        XCTAssertEqual(budget, 50, accuracy: 0.1)
+    }
+
     private func acknowledged(_ decision: QuotaAlertDecision) -> QuotaAlertState {
         var state = decision.state
         for event in decision.events { state.acknowledge(event) }

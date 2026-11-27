@@ -91,7 +91,8 @@ enum OfficialResponseNormalizer {
             AppText.resetCreditDetail(
                 index: index + 1,
                 status: credit.statusLabel,
-                expiresAt: credit.expiresAtShortLabel
+                expiresAt: credit.expiresAtShortLabel,
+                neverExpires: credit.neverExpires == true
             )
         }
         if detailLabels.isEmpty, (availableCount ?? 0) > 0 {
@@ -117,7 +118,11 @@ enum OfficialResponseNormalizer {
         let resetType = stringValue(credit["resetType"] ?? credit["reset_type"]) ?? stringValue(credit["type"]) ?? "unknown"
         let status = stringValue(credit["status"])
         let createdAtIso = isoString(credit["grantedAt"] ?? credit["created_at"] ?? credit["granted_at"])
-        let expiresAtIso = isoString(credit["expiresAt"] ?? credit["expires_at"])
+        let rawExpiresAt = credit["expiresAt"] ?? credit["expires_at"]
+        let expiresAtIso = isoString(rawExpiresAt)
+        let neverExpires: Bool? = (rawExpiresAt == nil || rawExpiresAt is NSNull) ? true : nil
+        let title = stringValue(credit["title"])
+        let description = stringValue(credit["description"])
         return ResetCreditItem(
             id: stringValue(credit["id"]),
             resetType: resetType,
@@ -127,9 +132,12 @@ enum OfficialResponseNormalizer {
             createdAtIso: createdAtIso,
             expiresAtIso: expiresAtIso,
             createdAtLabel: AppText.resetDateTime(createdAtIso, short: false),
-            expiresAtLabel: AppText.resetDateTime(expiresAtIso, short: false),
+            expiresAtLabel: neverExpires == true ? AppText.neverExpires : AppText.resetDateTime(expiresAtIso, short: false),
             createdAtShortLabel: AppText.resetDateTime(createdAtIso, short: true),
-            expiresAtShortLabel: AppText.resetDateTime(expiresAtIso, short: true)
+            expiresAtShortLabel: neverExpires == true ? AppText.neverExpires : AppText.resetDateTime(expiresAtIso, short: true),
+            title: title,
+            description: description,
+            neverExpires: neverExpires
         )
     }
 
@@ -191,9 +199,15 @@ enum OfficialResponseNormalizer {
     }
 
     private static func resetCreditSortKey(_ credit: ResetCreditItem) -> String {
-        if credit.status == "available" {
-            return "0-\(credit.expiresAtIso ?? "")-\(credit.createdAtIso ?? "")"
+        let statusBucket = credit.status == "available" ? "0" : "1"
+        let expiryBucket: String
+        if let expiresAtIso = credit.expiresAtIso {
+            expiryBucket = "0-\(expiresAtIso)"
+        } else if credit.neverExpires == true {
+            expiryBucket = "1-never"
+        } else {
+            expiryBucket = "2-unknown"
         }
-        return "1-\(credit.expiresAtIso ?? "")-\(credit.createdAtIso ?? "")"
+        return "\(statusBucket)-\(expiryBucket)-\(credit.createdAtIso ?? "")"
     }
 }

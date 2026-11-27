@@ -23,6 +23,7 @@ public struct WeeklyQuotaValuation: Codable, Sendable {
 
 struct WeeklyCostBucket: Codable, Sendable {
     var costUSD = 0.0
+    var pricedTokens: Int64? = nil
     var unpricedTokens: Int64 = 0
     var assumedAPITokens: Int64 = 0
     var uncertainCreditTokens: Int64 = 0
@@ -38,6 +39,7 @@ struct WeeklyCostBucket: Codable, Sendable {
         let resolved = PricingCatalog.current.resolved(for: model)
         if let value = resolved.estimateAPI(usage: usage, requestInputTokens: requestInput) {
             costUSD += value
+            pricedTokens = (pricedTokens ?? 0) + usage.totalTokens
         } else {
             unpricedTokens += usage.totalTokens
             if !usage.hasCompleteBreakdown, usage.totalTokens > 0 {
@@ -53,6 +55,7 @@ struct WeeklyCostBucket: Codable, Sendable {
 
     mutating func merge(_ other: WeeklyCostBucket) {
         costUSD += other.costUSD
+        if let value = other.pricedTokens { pricedTokens = (pricedTokens ?? 0) + value }
         unpricedTokens += other.unpricedTokens
         assumedAPITokens += other.assumedAPITokens
         uncertainCreditTokens += other.uncertainCreditTokens
@@ -77,13 +80,12 @@ struct WeeklyQuotaHistory: Codable {
               now.timeIntervalSince(timestamp) <= WeeklyQuotaEstimator.freshness else { return }
         if let last = samples.last {
             guard timestamp > last.timestamp else { return }
-            if timestamp.timeIntervalSince(last.timestamp) > WeeklyQuotaEstimator.maximumGap {
-                samples = []
-                restartReason = "samplingGap"
-            } else if usedPercent < last.usedPercent {
+            if usedPercent < last.usedPercent {
                 samples = []
                 restartReason = "quotaRegression"
-            } else if timestamp.timeIntervalSince(last.timestamp) < 60, usedPercent == last.usedPercent { return }
+            } else if timestamp.timeIntervalSince(last.timestamp) < 60, usedPercent == last.usedPercent {
+                return
+            }
         }
         samples.append(WeeklyQuotaSample(timestamp: timestamp, usedPercent: usedPercent))
         samples.removeAll { $0.timestamp < now.addingTimeInterval(-WeeklyQuotaEstimator.historyDuration) }
@@ -92,14 +94,15 @@ struct WeeklyQuotaHistory: Codable {
 }
 
 enum WeeklyQuotaEstimator {
-    static let historyDuration: TimeInterval = 24 * 60 * 60
-    static let alignmentAllowance: TimeInterval = 120
+    static let historyDuration: TimeInterval = 48 * 60 * 60
+    static let alignmentAllowance: TimeInterval = 60
     static let bucketDuration: TimeInterval = 60
     static let freshness: TimeInterval = 5 * 60
-    static let maximumGap: TimeInterval = 10 * 60
-    static let minimumInterval: TimeInterval = 30 * 60
-    static let minimumSignal = 5
-    static let minimumIntervals = 3
+    static let minimumInterval: TimeInterval = 15 * 60
+    static let minimumIntervalDelta = 3
+    static let minimumTotalSignal = 5
+    static let minimumCoveragePercent = 80.0
+    static let minimumIntervalsForRobustFilter = 2
 
     static func minute(_ timestamp: Date) -> Int { Int(floor(timestamp.timeIntervalSince1970 / bucketDuration)) }
 
@@ -107,119 +110,258 @@ enum WeeklyQuotaEstimator {
         let start: Date
         let end: Date
         let delta: Int
+        let cost: Double
         let lower: Double
         let upper: Double
         let creditAssumptions: Bool
-        let center: Double
+        let impliedUSD: Double
     }
 
-    static func evaluate(history: WeeklyQuotaHistory, buckets: [Int: WeeklyCostBucket],
-                         coverageStart: Date, quotaSampleAt: Date?, scanIncomplete: Bool, now: Date) -> WeeklyQuotaValuation {
+    static func evaluate(
+        history: WeeklyQuotaHistory,
+        buckets: [Int: WeeklyCostBucket],
+        coverageStart: Date,
+        quotaSampleAt: Date?,
+        scanIncomplete: Bool,
+        now: Date,
+        observedAggregate: UsageCostEstimate? = nil,
+        observationStart: Date? = nil,
+        aggregateUsedDeltaPercent: Int = 0,
+        currentUsedPercent: Int? = nil
+    ) -> WeeklyQuotaValuation {
+        let earliest = max(coverageStart, now.addingTimeInterval(-historyDuration))
         let samples = history.samples.filter {
-            $0.timestamp >= max(coverageStart.addingTimeInterval(alignmentAllowance + bucketDuration), now.addingTimeInterval(-historyDuration))
-                && $0.timestamp <= now.addingTimeInterval(5)
+            $0.timestamp >= earliest && $0.timestamp <= now.addingTimeInterval(5)
         }
         var accepted: [Interval] = []
         var rejected = 0
         var pendingCreditAssumptions = false
-        func result(_ status: WeeklyQuotaValuation.Status, _ reason: String?,
-                    confidence: WeeklyQuotaValuation.Confidence = .low, estimate: Double? = nil,
-                    lower: Double? = nil, upper: Double? = nil) -> WeeklyQuotaValuation {
-            let start = accepted.first?.start ?? samples.first?.timestamp
-            let end = accepted.last?.end ?? samples.last?.timestamp
-            return WeeklyQuotaValuation(status: status, confidence: confidence, reason: reason,
-                estimatedUSD: estimate, lowerUSD: lower, upperUSD: upper, sampleCount: samples.count,
-                effectiveIntervalCount: accepted.count, rejectedIntervalCount: rejected,
-                observationSpanSeconds: start.flatMap { s in end.map { max(0, $0.timeIntervalSince(s)) } } ?? 0,
-                effectiveUsedPercent: accepted.reduce(0) { $0 + $1.delta }, sampleStartIso: start.map(SharedFormatters.iso8601String),
-                sampleEndIso: end.map(SharedFormatters.iso8601String), lastQuotaSampleAtIso: history.samples.last.map { SharedFormatters.iso8601String(from: $0.timestamp) },
-                creditAssumptionsPresent: pendingCreditAssumptions || accepted.contains { $0.creditAssumptions }, method: "local-api-intervals-v1")
+        func result(
+            _ status: WeeklyQuotaValuation.Status,
+            _ reason: String?,
+            confidence: WeeklyQuotaValuation.Confidence = .low,
+            estimate: Double? = nil,
+            lower: Double? = nil,
+            upper: Double? = nil,
+            spanOverride: TimeInterval? = nil,
+            usedPercentOverride: Int? = nil,
+            startOverride: Date? = nil,
+            endOverride: Date? = nil
+        ) -> WeeklyQuotaValuation {
+            let start = startOverride ?? accepted.first?.start ?? samples.first?.timestamp
+            let end = endOverride ?? accepted.last?.end ?? samples.last?.timestamp
+            let span = spanOverride ?? start.flatMap { s in end.map { max(0, $0.timeIntervalSince(s)) } } ?? 0
+            let effectiveUsed = usedPercentOverride ?? accepted.reduce(0) { $0 + $1.delta }
+            return WeeklyQuotaValuation(
+                status: status,
+                confidence: confidence,
+                reason: reason,
+                estimatedUSD: estimate,
+                lowerUSD: lower,
+                upperUSD: upper,
+                sampleCount: samples.count,
+                effectiveIntervalCount: accepted.count,
+                rejectedIntervalCount: rejected,
+                observationSpanSeconds: span,
+                effectiveUsedPercent: effectiveUsed,
+                sampleStartIso: start.map(SharedFormatters.iso8601String),
+                sampleEndIso: end.map(SharedFormatters.iso8601String),
+                lastQuotaSampleAtIso: history.samples.last.map { SharedFormatters.iso8601String(from: $0.timestamp) },
+                creditAssumptionsPresent: pendingCreditAssumptions || accepted.contains { $0.creditAssumptions },
+                method: "local-api-intervals-v1"
+            )
         }
+
         if scanIncomplete { return result(.paused, "incompleteScan") }
         guard let quotaSampleAt else { return result(.paused, "quotaTimestampUnavailable") }
         guard quotaSampleAt <= now.addingTimeInterval(5), now.timeIntervalSince(quotaSampleAt) <= freshness else {
             return result(.paused, "staleQuota")
         }
         if let last = history.samples.last, quotaSampleAt < last.timestamp { return result(.paused, "supersededSample") }
-        if history.samples.last?.usedPercent == 100 { return result(.paused, "quotaExhausted") }
-        guard let first = samples.first else { return result(.collecting, "aligningSamples") }
+        let latestUsed = currentUsedPercent ?? history.samples.last?.usedPercent
 
-        // Model a two-minute lag allowance at each official read; this is a
-        // local assumption, not a server guarantee. Whole minute bins
-        // strictly inside the interval form the lower bound; intersecting bins
-        // form the upper bound. The range also allows ±1 percentage point for
-        // the difference of two rounded/truncated official percentages.
-        func bounds(from start: Date, to end: Date) -> (lower: Double, upper: Double, credit: Bool, reason: String?) {
-            var lower = 0.0, upper = 0.0, credit = false
-            var unpriced = false, incompleteBreakdown = false, assumedAPI = false
+        // Sum minute buckets whose midpoint falls inside [start, end] for an unbiased interval
+        // estimate, while computing a modest +/-60s boundary band for informational range tooltips.
+        func measure(from start: Date, to end: Date) -> (
+            nominal: Double, lower: Double, upper: Double,
+            creditAssumptions: Bool, coveragePercent: Double, failure: String?
+        ) {
+            var nominal = 0.0, lower = 0.0, upper = 0.0
+            var priced: Int64 = 0, unpriced: Int64 = 0, incomplete: Int64 = 0
+            var hasExplicitPriced = false
+            var credit = false
             for (minute, bucket) in buckets {
                 let begin = Date(timeIntervalSince1970: Double(minute) * bucketDuration)
                 let finish = begin.addingTimeInterval(bucketDuration)
                 guard finish > start.addingTimeInterval(-alignmentAllowance), begin < end else { continue }
                 upper += bucket.costUSD
-                if begin >= start, finish <= end.addingTimeInterval(-alignmentAllowance) { lower += bucket.costUSD }
-                unpriced = unpriced || bucket.unpricedTokens > 0
-                incompleteBreakdown = incompleteBreakdown || (bucket.incompleteBreakdownTokens ?? 0) > 0
-                assumedAPI = assumedAPI || bucket.assumedAPITokens > 0
-                credit = credit || bucket.uncertainCreditTokens > 0
+                if begin >= start, begin < end {
+                    nominal += bucket.costUSD
+                    if let p = bucket.pricedTokens {
+                        priced += p
+                        hasExplicitPriced = true
+                    }
+                    unpriced += bucket.unpricedTokens
+                    credit = credit || bucket.uncertainCreditTokens > 0
+                }
+                if finish > start, begin < end {
+                    incomplete += bucket.incompleteBreakdownTokens ?? 0
+                }
+                if begin >= start, finish <= end {
+                    lower += bucket.costUSD
+                }
             }
-            return (lower, upper, credit, incompleteBreakdown ? "incompleteTokenBreakdown"
-                : unpriced ? "unpricedUsage" : assumedAPI ? "billingAssumptions" : nil)
+            let coverage: Double
+            if hasExplicitPriced {
+                let denom = priced + unpriced
+                coverage = denom > 0 ? Double(priced) / Double(denom) * 100 : 100
+            } else if unpriced > 0 {
+                coverage = nominal > 0 ? 0 : 0
+            } else {
+                coverage = 100
+            }
+            let failure: String?
+            if incomplete > 0 {
+                failure = "incompleteTokenBreakdown"
+            } else if unpriced > 0 && coverage < minimumCoveragePercent {
+                failure = "unpricedUsage"
+            } else {
+                failure = nil
+            }
+            return (nominal, min(lower, nominal), max(upper, nominal), credit, coverage, failure)
         }
 
-        var anchor = first
+        // Exclude samples already pinned at 100% from forming new intervals because capped quota
+        // cannot reflect further consumption accurately, while retaining pre-100% intervals.
+        let nonExhaustedSamples = samples.filter { $0.usedPercent < 100 }
         var candidates: [Interval] = []
-        var lastFailure: String?
-        for sample in samples.dropFirst() {
-            let delta = sample.usedPercent - anchor.usedPercent
-            guard sample.timestamp.timeIntervalSince(anchor.timestamp) >= minimumInterval, delta >= minimumSignal else { continue }
-            let value = bounds(from: anchor.timestamp, to: sample.timestamp)
-            if let reason = value.reason { rejected += 1; lastFailure = reason }
-            else if value.upper <= 0 { rejected += 1; lastFailure = "noLocalUsage" }
-            else if value.lower <= 0 { rejected += 1; lastFailure = "alignmentUncertain" }
-            else {
-                candidates.append(Interval(start: anchor.timestamp, end: sample.timestamp, delta: delta,
-                    lower: value.lower * 100 / Double(delta + 1), upper: value.upper * 100 / Double(delta - 1),
-                    creditAssumptions: value.credit, center: (value.lower + value.upper) * 50 / Double(delta)))
-                lastFailure = nil
-            }
-            anchor = sample
-        }
-        if let latest = samples.last, latest.timestamp > anchor.timestamp {
-            let pending = bounds(from: anchor.timestamp, to: latest.timestamp)
-            if let reason = pending.reason { lastFailure = reason }
-            pendingCreditAssumptions = pending.credit
-        }
-        accepted = candidates
-        if let lastFailure { return result(.paused, lastFailure) }
+        var lastIntervalFailure: String?
+        var pendingFailure: String?
 
-        // Robustly exclude isolated changes in the cost/quota relation. A new
-        // outlying interval pauses the estimate until subsequent data agrees.
-        if candidates.count >= minimumIntervals {
-            let center = median(candidates.map(\.center))
-            accepted = candidates.filter { $0.center >= center / 3 && $0.center <= center * 3 }
-            rejected += candidates.count - accepted.count
-            if accepted.last?.end != candidates.last?.end { return result(.unstable, "unstableSamples") }
+        if let first = nonExhaustedSamples.first {
+            var anchor = first
+            for sample in nonExhaustedSamples.dropFirst() {
+                let delta = sample.usedPercent - anchor.usedPercent
+                guard sample.timestamp.timeIntervalSince(anchor.timestamp) >= minimumInterval,
+                      delta >= minimumIntervalDelta else { continue }
+                let m = measure(from: anchor.timestamp, to: sample.timestamp)
+                if let failure = m.failure {
+                    rejected += 1
+                    lastIntervalFailure = failure
+                } else if m.nominal <= 0 {
+                    rejected += 1
+                    lastIntervalFailure = "noLocalUsage"
+                } else {
+                    let implied = m.nominal * 100.0 / Double(delta)
+                    let lowBase = m.lower > 0 ? m.lower : m.nominal * 0.85
+                    let low = lowBase * 100.0 / Double(delta + 1)
+                    let high = m.upper * 100.0 / Double(max(1, delta - 1))
+                    candidates.append(Interval(
+                        start: anchor.timestamp,
+                        end: sample.timestamp,
+                        delta: delta,
+                        cost: m.nominal,
+                        lower: min(low, implied),
+                        upper: max(high, implied),
+                        creditAssumptions: m.creditAssumptions,
+                        impliedUSD: implied
+                    ))
+                    lastIntervalFailure = nil
+                }
+                anchor = sample
+            }
+            if let latest = samples.last, latest.timestamp > anchor.timestamp {
+                let pending = measure(from: anchor.timestamp, to: latest.timestamp)
+                pendingFailure = pending.failure
+                pendingCreditAssumptions = pending.creditAssumptions
+            }
         }
-        guard accepted.count >= minimumIntervals else {
-            let span = samples.last?.timestamp.timeIntervalSince(first.timestamp) ?? 0
-            let signal = (samples.last?.usedPercent ?? first.usedPercent) - first.usedPercent
-            let reason = history.restartReason ?? (span < minimumInterval * Double(minimumIntervals) ? "insufficientDuration"
-                : signal < minimumSignal * minimumIntervals ? "insufficientSignal" : "insufficientSamples")
-            return result(.collecting, reason)
+
+        // Filter extreme outliers (e.g., cross-device intervals or atypical bursts) when we have
+        // enough intervals, then take a delta-weighted average blended with the median.
+        accepted = candidates
+        if candidates.count >= 3 {
+            let med = median(candidates.map(\.impliedUSD))
+            let filtered = candidates.filter { $0.impliedUSD >= med * 0.35 && $0.impliedUSD <= med * 2.8 }
+            if !filtered.isEmpty {
+                rejected += candidates.count - filtered.count
+                accepted = filtered
+            }
         }
-        let center = median(accepted.map(\.center))
-        let deviation = median(accepted.map { abs($0.center - center) }) / center
-        let lower = accepted.map(\.lower).min()!
-        let upper = accepted.map(\.upper).max()!
-        let width = (upper - lower) / center
-        guard center.isFinite, lower > 0, upper.isFinite, deviation <= 0.25, width <= 0.85 else {
-            return result(.unstable, "unstableSamples")
+
+        let effectiveDelta = accepted.reduce(0) { $0 + $1.delta }
+        if accepted.count >= minimumIntervalsForRobustFilter && effectiveDelta >= minimumTotalSignal {
+            let totalCost = accepted.reduce(0.0) { $0 + $1.cost }
+            let weightedMean = totalCost * 100.0 / Double(effectiveDelta)
+            let med = median(accepted.map(\.impliedUSD))
+            let estimate = accepted.count >= 3 ? (weightedMean * 0.65 + med * 0.35) : weightedMean
+            let lower = min(estimate, accepted.map(\.lower).min() ?? estimate)
+            let upper = max(estimate, accepted.map(\.upper).max() ?? estimate)
+            let deviation = median(accepted.map { abs($0.impliedUSD - med) }) / max(med, 0.0001)
+            let span = accepted.last!.end.timeIntervalSince(accepted.first!.start)
+            if estimate.isFinite, estimate > 0 {
+                let confidence: WeeklyQuotaValuation.Confidence
+                if accepted.count >= 4 && span >= 3 * 60 * 60 && effectiveDelta >= 20
+                    && deviation <= 0.25 && !pendingCreditAssumptions && !accepted.contains(where: { $0.creditAssumptions }) {
+                    confidence = .high
+                } else if accepted.count >= 2 && effectiveDelta >= 10 {
+                    confidence = .medium
+                } else {
+                    confidence = .low
+                }
+                return result(.ready, nil, confidence: confidence, estimate: estimate, lower: lower, upper: upper)
+            }
         }
-        let span = accepted.last!.end.timeIntervalSince(accepted.first!.start)
-        let strong = accepted.count >= 6 && span >= 6 * 60 * 60 && accepted.reduce(0, { $0 + $1.delta }) >= 30
-            && deviation <= 0.1 && width <= 0.4 && rejected == 0 && !pendingCreditAssumptions && !accepted.contains { $0.creditAssumptions }
-        return result(.ready, nil, confidence: strong ? .high : .medium, estimate: center, lower: lower, upper: upper)
+
+        // Fallback to whole-observation aggregate when we have meaningful cumulative quota delta
+        // (>= 5%) and >= 80% priced local coverage — gives a sensible single number without waiting
+        // for multiple uninterrupted intervals.
+        if let observed = observedAggregate,
+           aggregateUsedDeltaPercent >= minimumTotalSignal,
+           (latestUsed ?? 0) < 100,
+           observed.coveragePercent >= minimumCoveragePercent,
+           let observedCost = observed.estimatedCostUSD,
+           observedCost > 0,
+           observedCost.isFinite {
+            let estimate = observedCost * 100.0 / Double(aggregateUsedDeltaPercent)
+            let lower = observedCost * 100.0 / Double(aggregateUsedDeltaPercent + 1)
+            let upper = observedCost * 100.0 / Double(max(1, aggregateUsedDeltaPercent - 1))
+            let start = observationStart ?? samples.first?.timestamp
+            let end = samples.last?.timestamp ?? quotaSampleAt
+            let span = start.map { max(0, end.timeIntervalSince($0)) } ?? 0
+            let confidence: WeeklyQuotaValuation.Confidence = aggregateUsedDeltaPercent >= 20 ? .medium : .low
+            return result(
+                .ready,
+                nil,
+                confidence: confidence,
+                estimate: estimate,
+                lower: min(lower, estimate),
+                upper: max(upper, estimate),
+                spanOverride: span,
+                usedPercentOverride: aggregateUsedDeltaPercent,
+                startOverride: start,
+                endOverride: end
+            )
+        }
+
+        // No estimate could be produced yet — surface the clearest reason.
+        if latestUsed == 100 { return result(.paused, "quotaExhausted") }
+        if let failure = pendingFailure ?? lastIntervalFailure { return result(.paused, failure) }
+        if let observed = observedAggregate, aggregateUsedDeltaPercent >= minimumTotalSignal {
+            if observed.unpricedTokens > 0 && observed.coveragePercent < minimumCoveragePercent {
+                return result(.paused, "unpricedUsage")
+            }
+            if (observed.estimatedCostUSD ?? 0) <= 0 {
+                return result(.paused, "noLocalUsage")
+            }
+        }
+        guard let first = samples.first else { return result(.collecting, "aligningSamples") }
+        let span = samples.last?.timestamp.timeIntervalSince(first.timestamp) ?? 0
+        let signal = max(aggregateUsedDeltaPercent, (samples.last?.usedPercent ?? first.usedPercent) - first.usedPercent)
+        let reason = history.restartReason
+            ?? (signal < minimumTotalSignal ? "insufficientSignal"
+                : span < minimumInterval ? "insufficientDuration" : "insufficientSamples")
+        return result(.collecting, reason)
     }
 
     private static func median(_ values: [Double]) -> Double {

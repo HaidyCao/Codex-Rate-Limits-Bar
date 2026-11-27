@@ -126,10 +126,7 @@ class RateLimitsDrawingView: NSView {
     }
 
     private static func singleAccountCardHeight(account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> CGFloat {
-        var nextY: CGFloat = account.isPrimary ? 111 : 70
-        if account.isPrimary, !visibleValuationSummary(for: account, config: config).isEmpty {
-            nextY += 19
-        }
+        var nextY: CGFloat = 111
         nextY += 8 + 19 // Divider + reset credits row
         let detailRows = visibleResetDetailRows(for: account.resetCredits)
         if !detailRows.isEmpty {
@@ -148,12 +145,7 @@ class RateLimitsDrawingView: NSView {
     private static func groupedWorkspaceSectionHeight(account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> CGFloat {
         var height: CGFloat = 25 // Workspace sub-header + credits badge
         height += 34 // Weekly quota row + progress bar
-        if account.isPrimary {
-            height += 41 // Forecast + weekly quota cost
-            if !visibleValuationSummary(for: account, config: config).isEmpty {
-                height += 19
-            }
-        }
+        height += 41 // Forecast + weekly quota cost
         height += 19 // Compact reset credits row
         let detailRows = visibleResetDetailRows(for: account.resetCredits)
         if !detailRows.isEmpty {
@@ -169,13 +161,19 @@ class RateLimitsDrawingView: NSView {
         return height
     }
 
-    private static func isWeeklyValueStale(for account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> Bool {
-        account.quotaFreshness?.isStale == true || (account.isPrimary && config.localUsageStale)
+    private static func resolvedForecast(for account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> QuotaForecast? {
+        if let own = account.forecast { return own }
+        if account.isPrimary, let fallback = config.forecast { return fallback }
+        guard account.error == nil, let window = account.weeklyWindow else { return nil }
+        return QuotaForecastEngine.forecast(window: window, samples: [])
     }
 
-    private static func visibleValuationSummary(for account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> String {
-        guard account.isPrimary, !isWeeklyValueStale(for: account, config: config) else { return "" }
-        return AppText.weeklyValuationSummary(config.weeklyQuotaCost?.valuation)
+    private static func resolvedWeeklyQuotaCost(for account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> WeeklyQuotaCostEstimate? {
+        account.weeklyQuotaCost ?? (account.isPrimary ? config.weeklyQuotaCost : nil)
+    }
+
+    private static func isWeeklyValueStale(for account: AccountQuotaSnapshot, config: AccountCardConfiguration) -> Bool {
+        account.quotaFreshness?.isStale == true || config.localUsageStale
     }
 
     private static func visibleResetDetailRows(for resetCredits: ResetCreditsSnapshot?) -> [String] {
@@ -214,8 +212,16 @@ class RateLimitsDrawingView: NSView {
             if let reset = account.resetCredits {
                 let summary = reset.display?.summaryLabel ?? AppText.availableCount(reset.availableCount)
                 var resetLines = ["\(AppText.resetCreditsTitle) · \(summary)"]
+                let visibleCredits = reset.credits.contains { $0.status == "available" }
+                    ? reset.credits.filter { $0.status == "available" }
+                    : reset.credits
                 if let details = reset.display?.detailLabels, !details.isEmpty {
-                    resetLines += details.prefix(4)
+                    for (index, label) in details.prefix(4).enumerated() {
+                        let meta = visibleCredits.indices.contains(index)
+                            ? [visibleCredits[index].title, visibleCredits[index].description].compactMap { $0 }.joined(separator: " — ")
+                            : ""
+                        resetLines.append(meta.isEmpty ? label : "\(label) · \(meta)")
+                    }
                 } else if reset.availableCount == 0 {
                     resetLines.append(AppText.noResetCredits)
                 } else if reset.availableCount == nil {
@@ -223,14 +229,16 @@ class RateLimitsDrawingView: NSView {
                 }
                 parts.append(resetLines.joined(separator: "\n"))
             }
-            if account.isPrimary {
+            let weeklyCost = resolvedWeeklyQuotaCost(for: account, config: config)
+            if account.isPrimary || weeklyCost != nil {
                 parts.append(AppText.costEstimateDisclaimer)
-                let valuationDetails = AppText.weeklyValuationDetails(config.weeklyQuotaCost?.valuation)
+                let valuationDetails = AppText.weeklyValuationDetails(weeklyCost?.valuation)
                 if !valuationDetails.isEmpty { parts.append(valuationDetails) }
-                if let unpriced = AppText.unpricedUsageDetails(config.weeklyQuotaCost?.unpricedUsage) { parts.append(unpriced) }
-                if let autoReview = AppText.autoReviewDetails(config.weeklyQuotaCost?.autoReviewUsage) { parts.append(autoReview) }
-                if let models = config.weeklyQuotaCost?.unpricedModels, !models.isEmpty { parts.append(models.joined(separator: ", ")) }
-            } else if let error = account.error, !error.isEmpty {
+                if let unpriced = AppText.unpricedUsageDetails(weeklyCost?.unpricedUsage) { parts.append(unpriced) }
+                if let autoReview = AppText.autoReviewDetails(weeklyCost?.autoReviewUsage) { parts.append(autoReview) }
+                if let models = weeklyCost?.unpricedModels, !models.isEmpty { parts.append(models.joined(separator: ", ")) }
+            }
+            if !account.isPrimary, let error = account.error, !error.isEmpty {
                 parts.append(error)
             }
             return parts.filter { !$0.isEmpty }.joined(separator: "\n")
@@ -265,18 +273,8 @@ class RateLimitsDrawingView: NSView {
 
         drawQuotaRow(label: AppText.weeklyLimit, account: account, y: 36)
 
-        var nextY: CGFloat
-        if account.isPrimary {
-            drawPrimaryAnalytics(account: account, startY: 72)
-            nextY = 111
-            let valuationSummary = Self.visibleValuationSummary(for: account, config: configuration)
-            if !valuationSummary.isEmpty {
-                drawText(valuationSummary, in: NSRect(x: 32, y: nextY, width: bounds.width - 44, height: 16), font: .systemFont(ofSize: 10.5), color: secondaryColor)
-                nextY += 19
-            }
-        } else {
-            nextY = 70
-        }
+        drawAccountAnalytics(account: account, startY: 72)
+        var nextY: CGFloat = 111
 
         drawHairlineDivider(atY: nextY + 1)
         nextY += 8
@@ -311,15 +309,8 @@ class RateLimitsDrawingView: NSView {
             drawQuotaRow(label: AppText.weeklyLimit, account: account, y: nextY)
             nextY += 34
 
-            if account.isPrimary {
-                drawPrimaryAnalytics(account: account, startY: nextY + 2)
-                nextY += 41
-                let valuationSummary = Self.visibleValuationSummary(for: account, config: configuration)
-                if !valuationSummary.isEmpty {
-                    drawText(valuationSummary, in: NSRect(x: 32, y: nextY, width: bounds.width - 44, height: 16), font: .systemFont(ofSize: 10.5), color: secondaryColor)
-                    nextY += 19
-                }
-            }
+            drawAccountAnalytics(account: account, startY: nextY + 2)
+            nextY += 41
 
             nextY = drawResetAndFreshness(account: account, startY: nextY, labelColor: labelColor, secondaryColor: secondaryColor)
             if index < accounts.count - 1 {
@@ -328,13 +319,20 @@ class RateLimitsDrawingView: NSView {
         }
     }
 
-    private func drawPrimaryAnalytics(account: AccountQuotaSnapshot, startY: CGFloat) {
-        drawForecast(configuration.forecast, y: startY)
-        if Self.isWeeklyValueStale(for: account, config: configuration) {
+    private func drawAccountAnalytics(account: AccountQuotaSnapshot, startY: CGFloat) {
+        let quotaStaleOrError = account.quotaFreshness?.isStale == true || account.quotaFreshness?.error != nil
+        let forecast = quotaStaleOrError ? nil : Self.resolvedForecast(for: account, config: configuration)
+        drawForecast(forecast, y: startY)
+
+        let estimate = Self.resolvedWeeklyQuotaCost(for: account, config: configuration)
+        let stale = Self.isWeeklyValueStale(for: account, config: configuration)
+        if estimate?.estimatedQuotaUSD != nil {
+            drawWeeklyQuotaCost(estimate, y: startY + 21, dimmed: stale)
+        } else if stale {
             drawSymbol("dollarsign.circle.fill", in: NSRect(x: 12, y: startY + 21, width: 14, height: 14), color: .tertiaryLabelColor)
             drawText(AppText.staleWeeklyValue, in: NSRect(x: 32, y: startY + 20, width: bounds.width - 44, height: 16), font: .systemFont(ofSize: 10.5), color: .secondaryLabelColor)
         } else {
-            drawWeeklyQuotaCost(configuration.weeklyQuotaCost, y: startY + 21)
+            drawWeeklyQuotaCost(estimate, y: startY + 21, dimmed: false)
         }
     }
 
@@ -511,7 +509,9 @@ class RateLimitsDrawingView: NSView {
             }
         }
 
-        if account.isPrimary, let budget = configuration.forecast?.budgetRemainingPercent {
+        let budget = Self.resolvedForecast(for: account, config: configuration)?.budgetRemainingPercent
+            ?? account.weeklyWindow.flatMap { QuotaForecastEngine.budgetRemainingPercent(window: $0) }
+        if let budget {
             let ratio = max(0, min(1, CGFloat(budget) / 100))
             let markerX = barRect.minX + ratio * barRect.width
             let markerColor = NSColor.labelColor.withAlphaComponent(0.78)
@@ -564,9 +564,11 @@ class RateLimitsDrawingView: NSView {
         drawText(AppText.quotaForecastLabel(forecast), in: NSRect(x: 32, y: y - 1, width: bounds.width - 44, height: 16), font: .systemFont(ofSize: 10.5, weight: .medium), color: color)
     }
 
-    private func drawWeeklyQuotaCost(_ estimate: WeeklyQuotaCostEstimate?, y: CGFloat) {
-        let color: NSColor = estimate?.estimatedQuotaUSD == nil ? .secondaryLabelColor : .labelColor
-        drawSymbol("dollarsign.circle.fill", in: NSRect(x: 12, y: y, width: 14, height: 14), color: .systemTeal)
+    private func drawWeeklyQuotaCost(_ estimate: WeeklyQuotaCostEstimate?, y: CGFloat, dimmed: Bool = false) {
+        let hasValue = estimate?.estimatedQuotaUSD != nil
+        let color: NSColor = (!hasValue || dimmed) ? .secondaryLabelColor : .labelColor
+        let symbolColor: NSColor = dimmed ? .tertiaryLabelColor : .systemTeal
+        drawSymbol("dollarsign.circle.fill", in: NSRect(x: 12, y: y, width: 14, height: 14), color: symbolColor)
         drawText(
             AppText.weeklyQuotaEstimatedCost(estimate),
             in: NSRect(x: 32, y: y - 1, width: bounds.width - 44, height: 16),

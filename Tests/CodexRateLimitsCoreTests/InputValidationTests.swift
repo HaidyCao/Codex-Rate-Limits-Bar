@@ -83,6 +83,7 @@ final class InputValidationTests: XCTestCase {
             XCTAssertNil(payload.selectedRateLimit?.weeklyWindow?.resetDate)
             let reset = OfficialResponseNormalizer.normalizeResetCreditsResponse(["credits": [["status": "available", "expiresAt": value]]])
             XCTAssertNil(reset.credits.first?.expiresAtIso)
+            XCTAssertNil(reset.credits.first?.neverExpires)
         }
         for value: Any in [0, -1, true, 1.5, 1e100, Int.max] {
             let payload = quota(["usedPercent": 30, "windowDurationMins": value])

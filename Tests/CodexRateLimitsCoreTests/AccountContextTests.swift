@@ -112,12 +112,25 @@ final class AccountContextTests: XCTestCase {
         XCTAssertEqual(empty.availableCount, 0)
         XCTAssertEqual(empty.detailsAvailable, true)
         let capped = OfficialResponseNormalizer.normalizeResetCreditsResponse(["availableCount": 5, "credits": [
-            ["id": "credit-a", "resetType": "codexRateLimits", "status": "available", "grantedAt": 1_800_000_000, "expiresAt": 1_800_086_400]
+            ["id": "credit-perm", "resetType": "codexRateLimits", "status": "available", "grantedAt": 1_800_000_000, "expiresAt": NSNull(), "title": "Full reset", "description": "Permanent bonus"],
+            ["id": "credit-a", "resetType": "codexRateLimits", "status": "available", "grantedAt": 1_800_000_000, "expiresAt": 1_800_086_400, "title": "Full reset", "description": "30-day grant"]
         ]])
         XCTAssertEqual(capped.availableCount, 5)
-        XCTAssertEqual(capped.credits.first?.resetType, "codexRateLimits")
-        XCTAssertNotNil(capped.credits.first?.createdAtIso)
-        XCTAssertNotNil(capped.credits.first?.expiresAtIso)
+        XCTAssertEqual(capped.credits.count, 2)
+        // Soonest-expiring credit sorts before non-expiring permanent credit.
+        XCTAssertEqual(capped.credits[0].id, "credit-a")
+        XCTAssertEqual(capped.credits[0].resetType, "codexRateLimits")
+        XCTAssertEqual(capped.credits[0].typeLabel, AppText.resetCreditsCategory)
+        XCTAssertEqual(capped.credits[0].title, "Full reset")
+        XCTAssertEqual(capped.credits[0].description, "30-day grant")
+        XCTAssertNil(capped.credits[0].neverExpires)
+        XCTAssertNotNil(capped.credits[0].createdAtIso)
+        XCTAssertNotNil(capped.credits[0].expiresAtIso)
+        XCTAssertEqual(capped.credits[1].id, "credit-perm")
+        XCTAssertEqual(capped.credits[1].neverExpires, true)
+        XCTAssertNil(capped.credits[1].expiresAtIso)
+        XCTAssertEqual(capped.credits[1].description, "Permanent bonus")
+        XCTAssertEqual(capped.display?.detailLabels?[1], AppText.resetCreditDetail(index: 2, status: capped.credits[1].statusLabel, expiresAt: nil, neverExpires: true))
         XCTAssertNil(OfficialResponseNormalizer.normalizeResetCreditsResponse([:]).availableCount)
     }
 

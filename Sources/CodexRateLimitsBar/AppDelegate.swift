@@ -406,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         let forecast = quotaOld ? nil : state.quotaForecast
-        let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
+        let cost = state.matchingWeeklyQuotaCost
         var rateTooltipParts = [
             AppText.rateLimitTooltip(
                 weekly: state.weeklyRemaining.map { "\($0)%" } ?? "--",
@@ -423,7 +423,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 let reset = account.weeklyWindow?.resetDate.map { AppText.resetDisplay($0, includeDate: true) }
                 let balance = AppText.officialCreditsBalance(account.credits)
                 let resets = account.resetCredits?.display?.summaryLabel ?? AppText.availableCount(account.resetAvailableCount)
-                return [title, pct, reset, balance, resets].compactMap { $0 }.joined(separator: " · ")
+                let extraForecast = account.forecast.map(AppText.quotaForecastLabel)
+                let extraCost = account.weeklyQuotaCost.flatMap { $0.estimatedQuotaUSD != nil ? AppText.weeklyQuotaEstimatedCost($0) : nil }
+                return [title, pct, reset, balance, resets, extraForecast, extraCost].compactMap { $0 }.joined(separator: " · ")
             }
             rateTooltipParts += extraSummaries
         }
@@ -458,9 +460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let accounts = state.allAccounts(primaryFreshness: freshness)
         let groups = state.accountGroups(primaryFreshness: freshness)
         let quotaOld = freshness.quota.isStale || freshness.quota.error != nil
-        let localOld = freshness.localUsage.isStale || freshness.localUsage.error != nil
+        let localStale = freshness.localUsage.isStale
         let forecast = quotaOld ? nil : state.quotaForecast
-        let cost = quotaOld || localOld ? nil : state.matchingWeeklyQuotaCost
+        let cost = state.matchingWeeklyQuotaCost
         let showPrimaryBadge = accounts.count > 1
 
         syncAccountCardItems(count: groups.count)
@@ -470,7 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 showPrimaryBadge: showPrimaryBadge,
                 forecast: group.isPrimaryGroup ? forecast : nil,
                 weeklyQuotaCost: group.isPrimaryGroup ? cost : nil,
-                localUsageStale: group.isPrimaryGroup ? localOld : false,
+                localUsageStale: localStale,
                 fullRefreshSnapshot: group.isPrimaryGroup ? freshness : nil
             )
             accountCardViews[index].update(configuration)

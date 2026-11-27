@@ -14,16 +14,27 @@ struct DispatchRefreshExecutor: RefreshExecuting {
     }
 }
 
+struct AccountWeeklyQuotaTarget: Sendable {
+    let codexHome: String
+    let sourceHomes: [String]
+    let weeklyWindow: RateLimitWindow
+    let accountContext: CodexAccountContext?
+    let quotaSampleAt: Date?
+}
+
 struct LocalUsageRequest: Sendable {
     let weeklyWindow: RateLimitWindow?
     let accountContext: CodexAccountContext?
     let quotaSampleAt: Date?
     let rebuild: Bool
+    var primarySourceHomes: [String] = []
+    var additionalWeeklyTargets: [AccountWeeklyQuotaTarget] = []
 }
 
 struct LocalUsageUpdate: Sendable {
     let snapshot: LocalUsageSnapshot
     let homeBreakdowns: [HomeUsageBreakdown]
+    var accountWeeklyQuotaCosts: [String: WeeklyQuotaCostEstimate] = [:]
 }
 
 struct UsageRefreshServices: Sendable {
@@ -250,10 +261,27 @@ final class SelectedCodexSession: @unchecked Sendable {
         let matches = context?.accountKey != nil && context?.accountKey == current.identityKey
             && context?.codexHome == current.codexHome.path
         if context?.accountKey != nil && !matches { throw RuntimeError("Codex account changed before scanning; retry the request.") }
-        return try scanner.snapshotWithBreakdowns(weeklyWindow: matches ? request.weeklyWindow : nil, accountContext: context,
-            invalidateWeeklyObservation: context != nil && !matches, rebuild: request.rebuild,
-            quotaSampleAt: matches ? request.quotaSampleAt : nil, cancellation: cancellation,
-            validateCommit: { current.matches(self.source) })
+        let primaryWeeklyRoots: [URL]?
+        if !request.primarySourceHomes.isEmpty {
+            primaryWeeklyRoots = request.primarySourceHomes.flatMap { homePath in
+                ["sessions", "archived_sessions"].map {
+                    CodexPaths.canonical(URL(fileURLWithPath: homePath).appendingPathComponent($0))
+                }
+            }
+        } else {
+            primaryWeeklyRoots = nil
+        }
+        return try scanner.snapshotWithBreakdowns(
+            weeklyWindow: matches ? request.weeklyWindow : nil,
+            accountContext: context,
+            invalidateWeeklyObservation: context != nil && !matches,
+            rebuild: request.rebuild,
+            quotaSampleAt: matches ? request.quotaSampleAt : nil,
+            primaryWeeklyRootURLs: primaryWeeklyRoots,
+            additionalWeeklyTargets: request.additionalWeeklyTargets,
+            cancellation: cancellation,
+            validateCommit: { current.matches(self.source) }
+        )
     }
 }
 
@@ -265,7 +293,7 @@ struct OfficialUsageUpdate: Sendable {
     let accountContext: CodexAccountContext?
     let primarySourceHomes: [String]
     let resetCredits: ResetCreditsSnapshot?
-    let additionalAccounts: [AccountQuotaSnapshot]
+    var additionalAccounts: [AccountQuotaSnapshot]
     let sampledAt: Date?
     let outcomes: [RefreshSource: RefreshOutcome]
 

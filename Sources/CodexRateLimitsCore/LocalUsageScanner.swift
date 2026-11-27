@@ -19,7 +19,7 @@ final class LocalUsageScanner: @unchecked Sendable {
     private var copyLedger: UsageCopyLedger?
     private var scanIssues: [UsageScanIssue] = []
     private var rootStatuses: [UsageRootStatus] = []
-    private var timelineStartedAt: Date?
+    private var activeObservationWindows: [(roots: [String], startedAt: Date, timelineStartedAt: Date)] = []
     private var pricingProvider: () -> PricingSnapshot = { PricingCatalog.builtin }
     private let allowMissingRoots: Bool
 
@@ -75,18 +75,23 @@ final class LocalUsageScanner: @unchecked Sendable {
 
     func snapshotWithBreakdowns(weeklyWindow: RateLimitWindow? = nil, accountContext: CodexAccountContext? = nil,
                                 invalidateWeeklyObservation: Bool = false, rebuild: Bool = false, quotaSampleAt: Date? = nil,
+                                primaryWeeklyRootURLs: [URL]? = nil,
+                                additionalWeeklyTargets: [AccountWeeklyQuotaTarget] = [],
                                 cancellation: RefreshCancellation? = nil,
                                 validateCommit: (() -> Bool)? = nil) throws -> LocalUsageUpdate {
         try RefreshWork.$cancellation.withValue(cancellation) {
             while !lock.try() { try RefreshWork.check(); Thread.sleep(forTimeInterval: 0.02) }
-            defer { lock.unlock(); copyLedger = nil; _ = malloc_zone_pressure_relief(nil, 0) }
+            defer { lock.unlock(); copyLedger = nil; activeObservationWindows = []; _ = malloc_zone_pressure_relief(nil, 0) }
             let previous = cache
             let previousStore = cacheStore
             do {
                 return try autoreleasepool {
                     try PricingCatalog.$current.withValue(pricingProvider()) {
                         try scanLocked(weeklyWindow: weeklyWindow, accountContext: accountContext, invalidateWeeklyObservation: invalidateWeeklyObservation,
-                                       rebuild: rebuild, quotaSampleAt: quotaSampleAt, validateCommit: validateCommit)
+                                       rebuild: rebuild, quotaSampleAt: quotaSampleAt,
+                                       primaryWeeklyRootURLs: primaryWeeklyRootURLs,
+                                       additionalWeeklyTargets: additionalWeeklyTargets,
+                                       validateCommit: validateCommit)
                     }
                 }
             } catch {
@@ -98,10 +103,14 @@ final class LocalUsageScanner: @unchecked Sendable {
     }
 
     private func scanLocked(weeklyWindow: RateLimitWindow?, accountContext: CodexAccountContext?,
-                            invalidateWeeklyObservation: Bool, rebuild: Bool, quotaSampleAt: Date?, validateCommit: (() -> Bool)?) throws -> LocalUsageUpdate {
+                            invalidateWeeklyObservation: Bool, rebuild: Bool, quotaSampleAt: Date?,
+                            primaryWeeklyRootURLs: [URL]?,
+                            additionalWeeklyTargets: [AccountWeeklyQuotaTarget],
+                            validateCommit: (() -> Bool)?) throws -> LocalUsageUpdate {
         try RefreshWork.check()
         scanIssues = []
         rootStatuses = []
+        activeObservationWindows = []
         let persistentLockFD = try cacheStore.acquireLock()
         defer { cacheStore.releaseLock(persistentLockFD) }
 
@@ -118,7 +127,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         let localDate = LocalUsageFormatting.localDateString(now, timeZone: calendar.timeZone)
         let timeZone = calendar.timeZone.identifier
         let rootURLs = rootURLsProvider().map(CodexPaths.canonical)
-        let weeklyRoots = weeklyRootURLsProvider().map { CodexPaths.canonical($0).path }
+        let weeklyRoots = (primaryWeeklyRootURLs ?? weeklyRootURLsProvider()).map { CodexPaths.canonical($0).path }
         let source = LocalUsagePaths.localUsageSourceDescription(rootURLs: rootURLs)
         cacheStore.load(into: &cache)
 
@@ -154,6 +163,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                 dayEnd: dayEnd,
                 files: previous.files.mapValues { $0.resetForNewDay() },
                 weeklyCostObservation: previous.weeklyCostObservation,
+                accountWeeklyObservations: previous.accountWeeklyObservations,
                 pricing: previous.pricing
             )
             isColdScan = false
@@ -201,7 +211,11 @@ final class LocalUsageScanner: @unchecked Sendable {
             cache.rootPaths = rootURLs.map(\.path)
             cacheChanged = true
         }
-        let discoveryStart = max(historyStart, min(dayStart, cache.weeklyCostObservation?.startedAt ?? dayStart))
+        let earliestObservationStart = ([cache.weeklyCostObservation?.startedAt]
+            + (cache.accountWeeklyObservations?.values.map(\.startedAt) ?? []))
+            .compactMap { $0 }
+            .min()
+        let discoveryStart = max(historyStart, min(dayStart, earliestObservationStart ?? dayStart))
         var byPath: [String: JsonlFileInfo] = [:]
         for root in rootURLs {
             try RefreshWork.check()
@@ -226,13 +240,10 @@ final class LocalUsageScanner: @unchecked Sendable {
         var stats = LocalUsageScanStats()
         stats.filesScanned = files.count
 
-        if invalidateWeeklyObservation, cache.weeklyCostObservation != nil {
+        if invalidateWeeklyObservation, let previousObs = cache.weeklyCostObservation {
             cache.weeklyCostObservation = nil
-            for path in Array(cache.files.keys) {
-                cache.files[path]?.weeklyCost = nil
-                cache.files[path]?.weeklyTimeline = nil
-                cache.files[path]?.weeklyCopyHistoryConflict = nil
-            }
+            let rootsToClear = (cache.accountWeeklyObservations?.isEmpty != false) ? nil : (previousObs.rootPaths ?? weeklyRoots)
+            clearWeeklyFileState(in: &cache, matchingRoots: rootsToClear)
             cacheChanged = true
         }
         let canUpdateObservation = quotaSampleAt.map {
@@ -250,9 +261,55 @@ final class LocalUsageScanner: @unchecked Sendable {
             cache.weeklyCostObservation?.timelineStartedAt = now
             cacheChanged = true
         }
-        timelineStartedAt = cache.weeklyCostObservation?.timelineStartedAt.map {
-            max($0, now.addingTimeInterval(-WeeklyQuotaEstimator.historyDuration
-                - WeeklyQuotaEstimator.alignmentAllowance - WeeklyQuotaEstimator.bucketDuration))
+
+        let resolvedAdditionalTargets: [(target: AccountWeeklyQuotaTarget, roots: [String])] = additionalWeeklyTargets.map { target in
+            (target, Self.sessionRoots(forHomes: target.sourceHomes))
+        }
+        for (target, targetRoots) in resolvedAdditionalTargets where !targetRoots.isEmpty {
+            let existing = cache.accountWeeklyObservations?[target.codexHome]
+            let canUpdateTarget = target.quotaSampleAt.map {
+                $0 <= now.addingTimeInterval(5) && now.timeIntervalSince($0) <= WeeklyQuotaEstimator.freshness
+                    && $0 >= (existing?.history?.samples.last?.timestamp ?? .distantPast)
+            } ?? true
+            if canUpdateTarget {
+                var entry = existing
+                let changed = updateWeeklyObservationEntry(
+                    observation: &entry,
+                    cache: &cache,
+                    window: target.weeklyWindow,
+                    now: now,
+                    rootPaths: targetRoots,
+                    accountContext: target.accountContext,
+                    clearAllFilesOnReset: false
+                )
+                if changed {
+                    var map = cache.accountWeeklyObservations ?? [:]
+                    map[target.codexHome] = entry
+                    cache.accountWeeklyObservations = map
+                    cacheChanged = true
+                }
+            }
+            if cache.accountWeeklyObservations?[target.codexHome] != nil,
+               cache.accountWeeklyObservations?[target.codexHome]?.timelineStartedAt == nil {
+                cache.accountWeeklyObservations?[target.codexHome]?.timelineStartedAt = now
+                cacheChanged = true
+            }
+        }
+
+        let timelineFloor = now.addingTimeInterval(
+            -WeeklyQuotaEstimator.historyDuration
+            - WeeklyQuotaEstimator.alignmentAllowance
+            - WeeklyQuotaEstimator.bucketDuration
+        )
+        if let primaryObs = cache.weeklyCostObservation {
+            let roots = primaryObs.rootPaths ?? weeklyRoots
+            let tlStart = max(primaryObs.timelineStartedAt ?? primaryObs.startedAt, timelineFloor)
+            activeObservationWindows.append((roots: roots, startedAt: primaryObs.startedAt, timelineStartedAt: tlStart))
+        }
+        for (_, obs) in (cache.accountWeeklyObservations ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard let roots = obs.rootPaths, !roots.isEmpty else { continue }
+            let tlStart = max(obs.timelineStartedAt ?? obs.startedAt, timelineFloor)
+            activeObservationWindows.append((roots: roots, startedAt: obs.startedAt, timelineStartedAt: tlStart))
         }
         cacheChanged = reconcileCachedFiles(files, cache: &cache, historyStart: historyStart) || cacheChanged
 
@@ -284,7 +341,8 @@ final class LocalUsageScanner: @unchecked Sendable {
             // Unchanged copies entirely before the active day/observation
             // cannot overlap any newly counted event. Keep this common case
             // incremental even when their old histories diverge.
-            let activityStart = min(dayStart, cache.weeklyCostObservation?.startedAt ?? dayStart)
+            let activeEarliest = activeObservationWindows.map(\.startedAt).min()
+            let activityStart = min(dayStart, activeEarliest ?? dayStart)
             let changedMembers = members.filter { cache.files[$0.url.path]?.fileStamp != $0.stamp }
             if hasCopies, !rebuild, changedMembers.count == 1,
                members.allSatisfy({ file in
@@ -311,11 +369,11 @@ final class LocalUsageScanner: @unchecked Sendable {
             }
             let previousStates = Dictionary(uniqueKeysWithValues: paths.compactMap { path in cache.files[path].map { (path, $0) } })
             let previousFailures = stats.readFailureCount
-            if replayCopies { copyLedger = UsageCopyLedger(trackWeekly: cache.weeklyCostObservation != nil) }
+            if replayCopies { copyLedger = UsageCopyLedger(trackWeekly: !activeObservationWindows.isEmpty) }
             var identicalCopies: [IdenticalCopyKey: (state: LocalUsageFileState, coveredWeekly: Bool)] = [:]
             var identicalSizes: Set<UInt64> = []
             for file in members {
-                let isWeekly = weeklyRoots.contains { file.url.path.hasPrefix($0 + "/") }
+                let isWeekly = observationWindow(for: file.url.path) != nil
                 copyLedger?.path = file.url.path
                 copyLedger?.isWeeklySource = isWeekly
                 let wasCopy = (cache.files[file.url.path]?.copyMembers?.count ?? 0) > 1
@@ -404,6 +462,19 @@ final class LocalUsageScanner: @unchecked Sendable {
                 cacheChanged = true
             }
         }
+        for (target, _) in resolvedAdditionalTargets {
+            guard let sampledAt = target.quotaSampleAt,
+                  let observation = cache.accountWeeklyObservations?[target.codexHome],
+                  observation.windowID == QuotaWindowID(window: target.weeklyWindow),
+                  sampledAt >= observation.startedAt.addingTimeInterval(-WeeklyQuotaEstimator.freshness) else { continue }
+            var history = observation.history ?? WeeklyQuotaHistory()
+            let previous = history.samples
+            history.observe(usedPercent: target.weeklyWindow.usedPercent, at: sampledAt, now: now)
+            if previous != history.samples {
+                cache.accountWeeklyObservations?[target.codexHome]?.history = history
+                cacheChanged = true
+            }
+        }
         let breakdowns = makeHomeBreakdowns(cache: cache, rootURLs: rootURLs)
         var snapshot = makeSnapshot(
             cache: cache,
@@ -411,8 +482,24 @@ final class LocalUsageScanner: @unchecked Sendable {
             now: now,
             weeklyWindow: weeklyWindow,
             accountContext: accountContext,
-            quotaSampleAt: quotaSampleAt
+            quotaSampleAt: quotaSampleAt,
+            primaryWeeklyRoots: weeklyRoots
         )
+        var accountWeeklyQuotaCosts: [String: WeeklyQuotaCostEstimate] = [:]
+        for (target, targetRoots) in resolvedAdditionalTargets {
+            guard let observation = cache.accountWeeklyObservations?[target.codexHome] else { continue }
+            if let estimate = makeAccountWeeklyQuotaCost(
+                cache: cache,
+                filesScanned: files.count,
+                now: now,
+                window: target.weeklyWindow,
+                observation: observation,
+                roots: observation.rootPaths ?? targetRoots,
+                quotaSampleAt: target.quotaSampleAt
+            ) {
+                accountWeeklyQuotaCosts[target.codexHome] = estimate
+            }
+        }
         try RefreshWork.check()
         guard validateCommit?() ?? true else { throw RuntimeError("Codex account changed while scanning; discarded the result.") }
         self.cache = cache
@@ -420,7 +507,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         snapshot.persistence = cacheStore.persistence
         stats.durationMs = Int(Date().timeIntervalSince(startedAt) * 1000)
         log(stats: stats, coldScan: isColdScan)
-        return LocalUsageUpdate(snapshot: snapshot, homeBreakdowns: breakdowns)
+        return LocalUsageUpdate(snapshot: snapshot, homeBreakdowns: breakdowns, accountWeeklyQuotaCosts: accountWeeklyQuotaCosts)
     }
 
     private func makeHomeBreakdowns(cache: LocalUsageScanCache, rootURLs: [URL]) -> [HomeUsageBreakdown] {
@@ -493,19 +580,52 @@ final class LocalUsageScanner: @unchecked Sendable {
                          serviceTier: event.tier, billingClass: event.billingClass)
                 cache.files[path]?.weeklyCost = cost
                 addTimeline(usage: event.usage, model: event.model, requestInput: event.requestInput, tier: event.tier,
-                            at: event.sampledAt, state: &cache.files[path]!, billingClass: event.billingClass)
+                            at: event.sampledAt, state: &cache.files[path]!,
+                            timelineStart: observationWindow(for: path)?.timelineStartedAt,
+                            billingClass: event.billingClass)
             }
         }
     }
 
     private func addTimeline(usage: TokenUsage, model: String?, requestInput: Int64?, tier: String?,
                              at timestamp: Date, state: inout LocalUsageFileState,
+                             timelineStart: Date?,
                              billingClass: AutoReviewBillingClass = .regular) {
-        guard let timelineStartedAt, timestamp >= timelineStartedAt else { return }
+        guard let timelineStart, timestamp >= timelineStart else { return }
         let minute = WeeklyQuotaEstimator.minute(timestamp)
         if state.weeklyTimeline == nil { state.weeklyTimeline = [:] }
         state.weeklyTimeline?[minute, default: WeeklyCostBucket()].add(usage: usage, model: model,
             requestInput: requestInput, tier: tier, billingClass: billingClass)
+    }
+
+    private func observationWindow(for path: String) -> (startedAt: Date, timelineStartedAt: Date)? {
+        for entry in activeObservationWindows {
+            if entry.roots.contains(where: { path.hasPrefix($0 + "/") }) {
+                return (entry.startedAt, entry.timelineStartedAt)
+            }
+        }
+        return nil
+    }
+
+    private static func sessionRoots(forHomes homes: [String]) -> [String] {
+        var seen: Set<String> = []
+        var roots: [String] = []
+        for homePath in homes where !homePath.isEmpty {
+            for folder in ["sessions", "archived_sessions"] {
+                let path = CodexPaths.canonical(URL(fileURLWithPath: homePath).appendingPathComponent(folder)).path
+                if seen.insert(path).inserted { roots.append(path) }
+            }
+        }
+        return roots
+    }
+
+    private func clearWeeklyFileState(in cache: inout LocalUsageScanCache, matchingRoots roots: [String]?) {
+        for path in Array(cache.files.keys) {
+            if let roots, !roots.contains(where: { path.hasPrefix($0 + "/") }) { continue }
+            cache.files[path]?.weeklyCost = nil
+            cache.files[path]?.weeklyTimeline = nil
+            cache.files[path]?.weeklyCopyHistoryConflict = nil
+        }
     }
 
     private func reconcileCachedFiles(
@@ -571,6 +691,32 @@ final class LocalUsageScanner: @unchecked Sendable {
         rootPaths: [String],
         accountContext: CodexAccountContext?
     ) -> Bool {
+        var observation = cache.weeklyCostObservation
+        let clearAll = cache.accountWeeklyObservations?.isEmpty != false
+        let changed = updateWeeklyObservationEntry(
+            observation: &observation,
+            cache: &cache,
+            window: window,
+            now: now,
+            rootPaths: rootPaths,
+            accountContext: accountContext,
+            clearAllFilesOnReset: clearAll
+        )
+        if changed {
+            cache.weeklyCostObservation = observation
+        }
+        return changed
+    }
+
+    private func updateWeeklyObservationEntry(
+        observation: inout LocalUsageWeeklyCostObservation?,
+        cache: inout LocalUsageScanCache,
+        window: RateLimitWindow?,
+        now: Date,
+        rootPaths: [String],
+        accountContext: CodexAccountContext?,
+        clearAllFilesOnReset: Bool
+    ) -> Bool {
         guard accountContext == nil || accountContext?.scopeKey != nil else { return false }
         guard let window,
               let windowID = QuotaWindowID(window: window),
@@ -583,21 +729,22 @@ final class LocalUsageScanner: @unchecked Sendable {
         guard windowStart <= now, now <= windowEnd else { return false }
 
         let usedPercent = max(0, min(100, max(window.usedPercent, 100 - window.remainingPercent)))
-        if let observation = cache.weeklyCostObservation,
-           observation.accountScopeKey == accountContext?.scopeKey,
-           observation.windowID == windowID,
-           observation.startedAt >= windowStart,
-           observation.startedAt <= now,
-           observation.baselineUsedPercent <= usedPercent,
-           observation.rootPaths.map({ CodexPaths.canonicalPaths($0).isSubset(of: Set(rootPaths)) }) ?? true {
-            if observation.rootPaths != rootPaths {
-                cache.weeklyCostObservation?.rootPaths = rootPaths
+        if let existing = observation,
+           existing.accountScopeKey == accountContext?.scopeKey,
+           existing.windowID == windowID,
+           existing.startedAt >= windowStart,
+           existing.startedAt <= now,
+           existing.baselineUsedPercent <= usedPercent,
+           existing.rootPaths.map({ CodexPaths.canonicalPaths($0).isSubset(of: Set(rootPaths)) }) ?? true {
+            if existing.rootPaths != rootPaths {
+                observation?.rootPaths = rootPaths
                 return true
             }
             return false
         }
 
-        cache.weeklyCostObservation = LocalUsageWeeklyCostObservation(
+        let previousRoots = observation?.rootPaths ?? []
+        observation = LocalUsageWeeklyCostObservation(
             windowID: windowID,
             startedAt: now,
             baselineUsedPercent: usedPercent,
@@ -605,11 +752,8 @@ final class LocalUsageScanner: @unchecked Sendable {
             accountScopeKey: accountContext?.scopeKey,
             timelineStartedAt: now
         )
-        for path in Array(cache.files.keys) {
-            cache.files[path]?.weeklyCost = nil
-            cache.files[path]?.weeklyTimeline = nil
-            cache.files[path]?.weeklyCopyHistoryConflict = nil
-        }
+        let combinedRoots = Array(Set(previousRoots + rootPaths))
+        clearWeeklyFileState(in: &cache, matchingRoots: clearAllFilesOnReset ? nil : combinedRoots)
         return true
     }
 
@@ -664,8 +808,12 @@ final class LocalUsageScanner: @unchecked Sendable {
                 state.offset += UInt64(bytesRead)
                 remaining -= UInt64(bytesRead)
                 stats.bytesRead += UInt64(bytesRead)
+                let obsWindow = observationWindow(for: path)
                 process(data: chunk, state: &state, dayStart: cache.dayStart, dayEnd: cache.dayEnd,
-                        historyStart: historyStart, weeklyObservationStart: cache.weeklyCostObservation?.startedAt, now: now)
+                        historyStart: historyStart,
+                        weeklyObservationStart: obsWindow?.startedAt,
+                        weeklyTimelineStart: obsWindow?.timelineStartedAt,
+                        now: now)
             }
             if UsageFileStamp.read(file.url) != file.stamp {
                 guard let current = UsageFileStamp.read(file.url), current.identity == file.stamp.identity,
@@ -699,6 +847,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         dayEnd: Date,
         historyStart: Date,
         weeklyObservationStart: Date?,
+        weeklyTimelineStart: Date?,
         now: Date
     ) {
         guard !data.isEmpty else { return }
@@ -739,6 +888,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                         dayEnd: dayEnd,
                         historyStart: historyStart,
                         weeklyObservationStart: weeklyObservationStart,
+                        weeklyTimelineStart: weeklyTimelineStart,
                         now: now
                     )
                 } else {
@@ -755,6 +905,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                     dayEnd: dayEnd,
                     historyStart: historyStart,
                     weeklyObservationStart: weeklyObservationStart,
+                    weeklyTimelineStart: weeklyTimelineStart,
                     now: now
                 )
             } else {
@@ -772,6 +923,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         dayEnd: Date,
         historyStart: Date,
         weeklyObservationStart: Date?,
+        weeklyTimelineStart: Date?,
         now: Date
     ) {
         let lineData = trimmedLineData(data)
@@ -784,6 +936,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                 dayEnd: dayEnd,
                 historyStart: historyStart,
                 weeklyObservationStart: weeklyObservationStart,
+                weeklyTimelineStart: weeklyTimelineStart,
                 now: now
             )
         }
@@ -811,6 +964,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         dayEnd: Date,
         historyStart: Date,
         weeklyObservationStart: Date?,
+        weeklyTimelineStart: Date?,
         now: Date
     ) {
         let object: [String: Any]
@@ -954,7 +1108,7 @@ final class LocalUsageScanner: @unchecked Sendable {
                         state.weeklyCost = weeklyCost
                         if let timestamp {
                             addTimeline(usage: delta, model: model, requestInput: requestInputTokens, tier: serviceTier,
-                                        at: timestamp, state: &state, billingClass: billingClass)
+                                        at: timestamp, state: &state, timelineStart: weeklyTimelineStart, billingClass: billingClass)
                         }
                     }
                 }
@@ -982,7 +1136,9 @@ final class LocalUsageScanner: @unchecked Sendable {
         filesScanned: Int,
         now: Date,
         weeklyWindow: RateLimitWindow?,
-        accountContext: CodexAccountContext?, quotaSampleAt: Date?
+        accountContext: CodexAccountContext?,
+        quotaSampleAt: Date?,
+        primaryWeeklyRoots: [String]
     ) -> LocalUsageSnapshot {
         var totals = TokenUsage()
         var topFiles: [LocalUsageTopFile] = []
@@ -993,9 +1149,7 @@ final class LocalUsageScanner: @unchecked Sendable {
         var filesWithEvents = 0
         var parseErrorCount = 0
         var todayCostAccumulator = TokenCostAccumulator()
-        var weeklyCostAccumulator = TokenCostAccumulator()
-        var weeklyTimeline: [Int: WeeklyCostBucket] = [:]
-        let weeklyRoots = cache.weeklyCostObservation?.rootPaths ?? weeklyRootURLsProvider().map(\.path)
+        let weeklyRoots = cache.weeklyCostObservation?.rootPaths ?? primaryWeeklyRoots
 
         for (path, state) in cache.files {
             totals.add(state.totals)
@@ -1006,17 +1160,6 @@ final class LocalUsageScanner: @unchecked Sendable {
             parseErrorCount += state.parseErrorCount
             if let dailyCost = state.dailyCost {
                 todayCostAccumulator.merge(dailyCost)
-            }
-            // Daily usage spans local homes, while quota observations must
-            // match the home used by the official rate-limit request.
-            if let weeklyCost = state.weeklyCost {
-                let canonicalPath = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-                if weeklyRoots.contains(where: { canonicalPath.hasPrefix($0 + "/") }) {
-                    weeklyCostAccumulator.merge(weeklyCost)
-                    for (minute, bucket) in state.weeklyTimeline ?? [:] {
-                        weeklyTimeline[minute, default: WeeklyCostBucket()].merge(bucket)
-                    }
-                }
             }
 
             guard state.eventCount > 0 else { continue }
@@ -1042,19 +1185,15 @@ final class LocalUsageScanner: @unchecked Sendable {
         let todayCredits = todayCostAccumulator.creditEstimate()
         let diagnostics = makeDiagnostics(cache: cache, filesDiscovered: filesScanned)
         let assumptions = todayCostAccumulator.billingAssumptions()
-        let weeklyDiagnostics = makeDiagnostics(cache: cache, filesDiscovered: filesScanned, roots: weeklyRoots)
-        var weeklyQuotaCost = makeWeeklyQuotaCost(
-            observed: weeklyCostAccumulator.estimate(),
+        let weeklyQuotaCost = makeAccountWeeklyQuotaCost(
+            cache: cache,
+            filesScanned: filesScanned,
+            now: now,
             window: weeklyWindow,
             observation: cache.weeklyCostObservation,
-            now: now,
-            diagnostics: weeklyDiagnostics,
-            assumptions: weeklyCostAccumulator.billingAssumptions(),
-            timeline: weeklyTimeline, quotaSampleAt: quotaSampleAt
+            roots: weeklyRoots,
+            quotaSampleAt: quotaSampleAt
         )
-        weeklyQuotaCost?.unpricedUsage = weeklyCostAccumulator.unpricedUsage()
-        weeklyQuotaCost?.autoReviewUsage = weeklyCostAccumulator.autoReviewUsage()
-        weeklyQuotaCost?.notApplicableTokens = weeklyCostAccumulator.estimate().notApplicableTokens
         let unpricedUsage = todayCostAccumulator.unpricedUsage()
         let autoReviewUsage = todayCostAccumulator.autoReviewUsage()
 
@@ -1145,6 +1284,46 @@ final class LocalUsageScanner: @unchecked Sendable {
                      filesVerified: filesVerified, validRecords: validRecords, usageEvents: usageEvents, issues: issues)
     }
 
+    private func makeAccountWeeklyQuotaCost(
+        cache: LocalUsageScanCache,
+        filesScanned: Int,
+        now: Date,
+        window: RateLimitWindow?,
+        observation: LocalUsageWeeklyCostObservation?,
+        roots: [String],
+        quotaSampleAt: Date?
+    ) -> WeeklyQuotaCostEstimate? {
+        guard window != nil, observation != nil else { return nil }
+        var weeklyCostAccumulator = TokenCostAccumulator()
+        var weeklyTimeline: [Int: WeeklyCostBucket] = [:]
+        for (path, state) in cache.files {
+            guard let weeklyCost = state.weeklyCost else { continue }
+            let matched = roots.contains(where: { path.hasPrefix($0 + "/") })
+                || roots.contains(where: { URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix($0 + "/") })
+            guard matched else { continue }
+            weeklyCostAccumulator.merge(weeklyCost)
+            for (minute, bucket) in state.weeklyTimeline ?? [:] {
+                weeklyTimeline[minute, default: WeeklyCostBucket()].merge(bucket)
+            }
+        }
+        let weeklyDiagnostics = makeDiagnostics(cache: cache, filesDiscovered: filesScanned, roots: roots)
+        let observed = weeklyCostAccumulator.estimate()
+        var estimate = makeWeeklyQuotaCost(
+            observed: observed,
+            window: window,
+            observation: observation,
+            now: now,
+            diagnostics: weeklyDiagnostics,
+            assumptions: weeklyCostAccumulator.billingAssumptions(),
+            timeline: weeklyTimeline,
+            quotaSampleAt: quotaSampleAt
+        )
+        estimate?.unpricedUsage = weeklyCostAccumulator.unpricedUsage()
+        estimate?.autoReviewUsage = weeklyCostAccumulator.autoReviewUsage()
+        estimate?.notApplicableTokens = observed.notApplicableTokens
+        return estimate
+    }
+
     private func makeWeeklyQuotaCost(
         observed: UsageCostEstimate,
         window: RateLimitWindow?,
@@ -1169,9 +1348,18 @@ final class LocalUsageScanner: @unchecked Sendable {
 
         let usedPercent = max(0, min(100, max(window.usedPercent, 100 - window.remainingPercent)))
         let usedDeltaPercent = max(0, usedPercent - observation.baselineUsedPercent)
-        let valuation = WeeklyQuotaEstimator.evaluate(history: observation.history ?? WeeklyQuotaHistory(), buckets: timeline,
-            coverageStart: observation.timelineStartedAt ?? now, quotaSampleAt: quotaSampleAt,
-            scanIncomplete: diagnostics.status.isIncomplete, now: now)
+        let valuation = WeeklyQuotaEstimator.evaluate(
+            history: observation.history ?? WeeklyQuotaHistory(),
+            buckets: timeline,
+            coverageStart: observation.timelineStartedAt ?? now,
+            quotaSampleAt: quotaSampleAt,
+            scanIncomplete: diagnostics.status.isIncomplete,
+            now: now,
+            observedAggregate: observed,
+            observationStart: observation.startedAt,
+            aggregateUsedDeltaPercent: usedDeltaPercent,
+            currentUsedPercent: usedPercent
+        )
         return WeeklyQuotaCostEstimate(
             windowStartIso: SharedFormatters.iso8601String(from: windowStart),
             windowEndIso: SharedFormatters.iso8601String(from: windowEnd),

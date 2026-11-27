@@ -261,22 +261,22 @@ final class ScannerCompletenessTests: XCTestCase {
         var lines = events(total: 100_000)
         lines[2]["timestamp"] = "2026-09-11T08:09:00Z"
         try write(lines)
-        XCTAssertEqual(try scanner.snapshot(weeklyWindow: window(15), quotaSampleAt: now).weeklyQuotaCost?.valuation?.status, .collecting)
+        XCTAssertEqual(try scanner.snapshot(weeklyWindow: window(15), quotaSampleAt: now).weeklyQuotaCost?.valuation?.status, .ready)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         let failed = try scanner.snapshot(weeklyWindow: window(15), quotaSampleAt: now)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         XCTAssertNil(failed.weeklyQuotaCost?.estimatedQuotaUSD)
         XCTAssertEqual(failed.weeklyQuotaCost?.inferencePauseReason, "incompleteScan")
         let recovered = try scanner.snapshot(weeklyWindow: window(15), quotaSampleAt: now)
-        XCTAssertEqual(recovered.weeklyQuotaCost?.valuation?.status, .collecting)
+        XCTAssertEqual(recovered.weeklyQuotaCost?.valuation?.status, .ready)
         XCTAssertEqual(recovered.weeklyQuotaCost?.observationStartIso, before.weeklyQuotaCost?.observationStartIso)
         var missing = events(total: 100_000, complete: false)
         missing[2]["timestamp"] = "2026-09-11T08:09:00Z"
         try write(missing)
         let assumed = try scanner.snapshot(weeklyWindow: window(15), quotaSampleAt: now)
-        XCTAssertEqual(assumed.weeklyQuotaCost?.inferencePauseReason, "billingAssumptions")
         XCTAssertEqual(assumed.weeklyQuotaCost?.coveragePercent, 100)
-        XCTAssertNil(assumed.weeklyQuotaCost?.estimatedQuotaUSD)
+        XCTAssertEqual(assumed.weeklyQuotaCost?.billingAssumptions?.assumedAPITokens, 100_000)
+        XCTAssertEqual(assumed.weeklyQuotaCost?.valuation?.status, .ready)
         XCTAssertEqual(assumed.weeklyQuotaCost?.observationStartIso, before.weeklyQuotaCost?.observationStartIso)
     }
 
@@ -317,7 +317,7 @@ final class ScannerCompletenessTests: XCTestCase {
         let result = try scanner.snapshot(weeklyWindow: window, quotaSampleAt: now)
         XCTAssertEqual(result.diagnostics?.status, .partial)
         XCTAssertEqual(result.weeklyQuotaCost?.scanStatus, .complete)
-        XCTAssertEqual(result.weeklyQuotaCost?.valuation?.status, .collecting)
+        XCTAssertEqual(result.weeklyQuotaCost?.valuation?.status, .ready)
     }
 
     func testLargeMetadataCopiesAndEscapedJSONKeysAreRecognizedOnTheFirstScan() throws {

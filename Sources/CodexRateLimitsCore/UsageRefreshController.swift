@@ -161,15 +161,38 @@ public final class UsageRefreshController {
         operations[ticket.id] = cancellation
         let services = services
         let alertsEnabled = alertsEnabled
+        let clockNow = now
         notifyChange()
         executor.execute(.official) { [weak self] in
             let result = Result { () throws -> (OfficialUsageUpdate, QuotaMonitorSnapshot?) in
                 try cancellation.check()
                 guard ticket.accountIdentity == services.identity() else { throw RuntimeError("Account changed.") }
-                let update = try services.official(cancellation)
+                var update = try services.official(cancellation)
                 try cancellation.check()
                 guard ticket.accountIdentity == services.identity() else { throw RuntimeError("Account changed.") }
                 let history = update.weekly.map { services.history($0, alertsEnabled, update.accountContext) }
+                let sampleTime = clockNow()
+                update.additionalAccounts = update.additionalAccounts.map { account in
+                    guard account.error == nil, let window = account.weeklyWindow else { return account }
+                    let monitored = services.history(window, false, account.accountContext).forecast
+                    let forecast = monitored ?? QuotaForecastEngine.forecast(window: window, samples: [], now: sampleTime)
+                    return AccountQuotaSnapshot(
+                        codexHome: account.codexHome,
+                        sourceHomes: account.sourceHomes,
+                        isPrimary: false,
+                        accountContext: account.accountContext,
+                        planType: account.planType,
+                        weeklyWindow: account.weeklyWindow,
+                        credits: account.credits,
+                        resetCredits: account.resetCredits,
+                        quotaFreshness: account.quotaFreshness,
+                        creditsFreshness: account.creditsFreshness,
+                        resetCreditsFreshness: account.resetCreditsFreshness,
+                        error: account.error,
+                        forecast: forecast,
+                        weeklyQuotaCost: account.weeklyQuotaCost
+                    )
+                }
                 return (update, history)
             }
             DispatchQueue.main.async {
@@ -206,8 +229,25 @@ public final class UsageRefreshController {
         let cancellation = RefreshCancellation(deadline: ticket.deadline, now: now)
         operations[ticket.id] = cancellation
         let services = services
-        let request = LocalUsageRequest(weeklyWindow: state.weeklyWindow, accountContext: state.accountContext,
-                                        quotaSampleAt: state.quotaSampleAt, rebuild: ticket.rebuild)
+        let additionalTargets: [AccountWeeklyQuotaTarget] = state.additionalAccounts.compactMap { account in
+            guard account.error == nil, let window = account.weeklyWindow else { return nil }
+            let sampleAt = account.quotaFreshness?.dataAtIso.flatMap(RefreshOutcome.date) ?? state.quotaSampleAt
+            return AccountWeeklyQuotaTarget(
+                codexHome: account.codexHome,
+                sourceHomes: account.sourceHomes,
+                weeklyWindow: window,
+                accountContext: account.accountContext,
+                quotaSampleAt: sampleAt
+            )
+        }
+        let request = LocalUsageRequest(
+            weeklyWindow: state.weeklyWindow,
+            accountContext: state.accountContext,
+            quotaSampleAt: state.quotaSampleAt,
+            rebuild: ticket.rebuild,
+            primarySourceHomes: state.primarySourceHomes,
+            additionalWeeklyTargets: additionalTargets
+        )
         notifyChange()
         executor.execute(.local) { [weak self] in
             let result = Result { () throws -> LocalUsageUpdate in
@@ -236,6 +276,7 @@ public final class UsageRefreshController {
         if accepted, outcome.phase != .failed, case .success(let value) = result {
             state.localUsage = value.snapshot
             state.homeUsageBreakdowns = value.homeBreakdowns
+            state.accountWeeklyQuotaCosts = value.accountWeeklyQuotaCosts
         }
         notifyChange()
         refreshLocal(reason: .timer)
@@ -246,12 +287,14 @@ public final class UsageRefreshController {
         let previousContext = state.accountContext
         let previousWindow = state.weeklyWindow.flatMap(QuotaWindowID.init)?.rawValue
         let previousSampleAt = state.quotaSampleAt
+        let previousPrimaryHomes = state.primarySourceHomes
         if previousContext != update.accountContext {
             invalidateAlerts()
             state.quotaAlertError = nil
             if let ticket = coordinator.invalidate(.local, now: now(), clear: true) { operations[ticket.id]?.cancel() }
             state.localUsage = nil
             state.homeUsageBreakdowns = []
+            state.accountWeeklyQuotaCosts = [:]
             state.resetCredits = nil
         }
         state.accountContext = update.accountContext
@@ -278,7 +321,9 @@ public final class UsageRefreshController {
                 quotaFreshness: item.quotaFreshness,
                 creditsFreshness: item.creditsFreshness,
                 resetCreditsFreshness: item.resetCreditsFreshness,
-                error: item.error
+                error: item.error,
+                forecast: retained.forecast,
+                weeklyQuotaCost: retained.weeklyQuotaCost
             )
         }
         state.quotaForecast = monitor?.forecast
@@ -289,8 +334,10 @@ public final class UsageRefreshController {
                 || (!delivery.accepted && !alerts.contains { $0.identifier == delivery.request.event.identifier })
         }.map(\.key))
         for alert in alerts { submitAlert(alert) }
-        if previousContext != state.accountContext || previousWindow != state.weeklyWindow.flatMap(QuotaWindowID.init)?.rawValue
-            || previousSampleAt != state.quotaSampleAt {
+        if previousContext != state.accountContext
+            || previousWindow != state.weeklyWindow.flatMap(QuotaWindowID.init)?.rawValue
+            || previousSampleAt != state.quotaSampleAt
+            || previousPrimaryHomes != state.primarySourceHomes {
             refreshLocal(reason: .quotaChanged)
         }
     }
